@@ -5,25 +5,14 @@ edition = "2021"
 license = "GPL-3.0-or-later"
 publish = false
 rust-version = "1.100"
-description = "Cuts or adds DDS mips, converting BC2 to BC3 on append"
+description = "Resize DDS textures and add or replace mips with Tessalith"
 
 [dependencies]
-texcore = { git = "https://github.com/Alistra-za/Tessalith", rev = "ce464bf2f" }
-# Mip filters and block encoders, only for adding mips.
-engine = { git = "https://github.com/Alistra-za/Tessalith", rev = "ce464bf2f", optional = true }
-bcenc = { git = "https://github.com/Alistra-za/Tessalith", rev = "ce464bf2f", optional = true }
-thiserror = "2"
+texcore = { git = "https://github.com/Alistra-za/Tessalith", rev = "5132b8bcd" }
+engine = { git = "https://github.com/Alistra-za/Tessalith", rev = "5132b8bcd" }
 
 [dev-dependencies]
 rayon = "1"
-
-[features]
-default = ["append"]
-append = ["dep:engine", "dep:bcenc"]
-
-[[example]]
-name = "quality"
-required-features = ["append"]
 
 [profile.dev]
 opt-level = 1

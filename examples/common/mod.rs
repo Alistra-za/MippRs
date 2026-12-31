@@ -6,7 +6,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[cfg(feature = "append")]
 pub fn content(path: &Path) -> Option<mipprs::Content> {
     use mipprs::{Alpha, Content::*};
     if path

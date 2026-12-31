@@ -1,6 +1,6 @@
 mod common;
 
-use mipprs::{append, mips_to_append, read_dds_header, Alpha, Content, DdsFile};
+use mipprs::{add, levels_to_add, read_dds_header, Alpha, Content, DdsFile};
 use std::{
     collections::BTreeMap,
     env, fs,
@@ -123,7 +123,7 @@ fn compare(
         skipped_float.fetch_add(1, Ordering::Relaxed);
         return Ok(());
     }
-    if dds.width.max(dds.height) < 256 || !matches!(mips_to_append(&dds), Ok(0)) {
+    if dds.width.max(dds.height) < 256 || !matches!(levels_to_add(&dds), Ok(0)) {
         return Ok(());
     }
     let keep = dds
@@ -155,7 +155,7 @@ fn compare(
         Linear => runs.push(("linear", content)),
     }
     let baseline = if matches!(content, Colour(_)) {
-        let b = append(&prefix, Linear)?;
+        let b = add(&prefix, Linear)?;
         Some((read_dds_header(&b, b.len() as u64)?, b))
     } else {
         None
@@ -165,7 +165,7 @@ fn compare(
     let channels = if two { 2 } else { 3 };
     let rebuild_z = two && matches!(content, Normal);
     for (name, mode) in runs {
-        let out = append(&prefix, mode)?;
+        let out = add(&prefix, mode)?;
         let new = read_dds_header(&out, out.len() as u64)?;
         for i in keep..dds.levels.len() {
             let (w, h, _) = dds.levels[i];

@@ -1,7 +1,6 @@
 mod common;
-#[cfg(feature = "append")]
 use common::content;
-use mipprs::{cut, read_dds_header, Refused};
+use mipprs::{read_dds_header, resize, Refused};
 use std::{
     collections::BTreeMap,
     env,
@@ -9,21 +8,31 @@ use std::{
     sync::Mutex,
     time::{Duration, Instant},
 };
-use texcore::{
-    dds::{full_chain_len, DdsPixelFormat},
-    decode::decode_level_rgba,
-    image::code8,
-};
+use texcore::dds::{full_chain_len, DdsPixelFormat, DDPF_FOURCC};
 
-fn verify(input: &[u8], out: &[u8], limit: Option<u32>) -> Result<&'static str, &'static str> {
+#[derive(Clone, Copy)]
+enum Edit {
+    Resize(u32),
+    Add,
+    Replace,
+}
+
+fn verify(input: &[u8], out: &[u8], edit: Edit) -> Result<&'static str, &'static str> {
     let old = read_dds_header(input, input.len() as u64).map_err(|_| "unreadable input")?;
+    if old
+        .dx10
+        .is_some_and(|d| d.array_size != 1 || d.dimension != 3)
+    {
+        return Err("invalid texture shape");
+    }
     let new = read_dds_header(out, out.len() as u64).map_err(|_| "unreadable output")?;
     let offset = old.payload_offset();
     let mut header = input[..offset].to_vec();
     let mut set = |at: usize, value: u32| header[at..at + 4].copy_from_slice(&value.to_le_bytes());
-    let mut outcome = "cut verified";
+    let outcome;
     let mut pos = offset;
-    if let Some(max) = limit {
+    if let Edit::Resize(max) = edit {
+        outcome = "resize verified";
         let n = old
             .levels
             .iter()
@@ -33,7 +42,7 @@ fn verify(input: &[u8], out: &[u8], limit: Option<u32>) -> Result<&'static str, 
             return Err("no fitting mip");
         };
         if n == 0 {
-            return Err("no mips cut");
+            return Err("already fits");
         }
         if old.format.block_bytes().is_some() && (*w % 4 != 0 || *h % 4 != 0) {
             return Err("invalid block dimensions");
@@ -59,54 +68,42 @@ fn verify(input: &[u8], out: &[u8], limit: Option<u32>) -> Result<&'static str, 
             }
         }
     } else {
-        let full = full_chain_len(old.width, old.height);
-        if old.levels.len() >= full {
-            return Err("already full chain");
+        if old.is_cubemap {
+            return Err("cube map");
         }
+        if matches!(
+            old.format,
+            DdsPixelFormat::Bc6hSf16 | DdsPixelFormat::La8 | DdsPixelFormat::Rgba32f
+        ) {
+            return Err("unsupported format");
+        }
+        if old.pf_flags & DDPF_FOURCC != 0 && matches!(&old.fourcc, b"DXT2" | b"DXT4") {
+            return Err("premultiplied alpha");
+        }
+        let full = full_chain_len(old.width, old.height);
+        let adding = matches!(edit, Edit::Add);
+        let keep = if adding { old.levels.len() } else { 1 };
+        if keep == full {
+            return Err("no levels to build");
+        }
+        outcome = match (adding, old.format) {
+            (true, DdsPixelFormat::Bc2 { .. }) => "add BC2 verified",
+            (false, DdsPixelFormat::Bc2 { .. }) => "replace BC2 verified",
+            (true, _) => "add verified",
+            (false, _) => "replace verified",
+        };
         set(8, old.flags | 0x20000);
         set(28, full as u32);
         set(108, old.caps | 0x400008);
-        let end = offset + old.levels.last().unwrap().2.end;
-        outcome = "append verified";
-        let kept = out.get(offset..end).ok_or("short payload")?;
-        if let DdsPixelFormat::Bc2 { srgb } = old.format {
-            // Only BC2 append changes old mips. Check the format, colour halves,
-            // alpha error and cut 128 (check never requests Cutout), including padding.
-            outcome = "append BC2 to BC3 verified";
-            if old.dx10.is_some() {
-                set(128, if srgb { 78 } else { 77 });
-            } else {
-                header[84..88].copy_from_slice(if &input[84..88] == b"DXT2" {
-                    b"DXT4"
-                } else {
-                    b"DXT5"
-                });
-            }
-            for (a, b) in input[offset..end]
-                .as_chunks::<16>()
-                .0
-                .iter()
-                .zip(kept.as_chunks::<16>().0.iter())
-            {
-                if a[8..] != b[8..] {
-                    return Err("changed BC2 colour");
-                }
-                let px = decode_level_rgba(new.format, 4, 4, b).map_err(|_| "bad BC3 block")?;
-                for (i, p) in px.iter().enumerate() {
-                    let before = ((a[i / 2] >> (4 * (i % 2))) & 15) * 17;
-                    let after = code8(p[3]);
-                    if before.abs_diff(after) > 26 {
-                        return Err("BC2 alpha error above 26");
-                    }
-                    if (before < 128) != (after < 128) {
-                        return Err("BC2 alpha crossed cut");
-                    }
-                }
-            }
-        } else if kept != &input[offset..end] {
+        let end = offset + old.levels[keep - 1].2.end;
+        if out.get(offset..end) != Some(&input[offset..end]) {
             return Err("changed mip");
         }
-        pos += new.levels.last().unwrap().2.end;
+        let (w, h, tail) = new.levels.last().unwrap();
+        if new.levels.len() != full || (*w, *h) != (1, 1) {
+            return Err("incomplete chain");
+        }
+        pos += tail.end;
     }
     if !out.starts_with(&header) {
         return Err("changed header");
@@ -121,12 +118,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = env::args_os().skip(1);
     let root = PathBuf::from(
         args.next()
-            .ok_or("check <folder> [--max 2048] [--seconds 55] [--append]")?,
+            .ok_or("check <folder> [--max 2048] [--seconds 55] [--add] [--replace]")?,
     );
     let mut max = 2048;
     let mut seconds = 55;
-    #[cfg(feature = "append")]
-    let mut append = false;
+    let mut add = false;
+    let mut replace = false;
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--max") => {
@@ -143,10 +140,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .to_string_lossy()
                     .parse()?
             }
-            #[cfg(feature = "append")]
-            Some("--append") => append = true,
-            #[cfg(not(feature = "append"))]
-            Some("--append") => return Err("rebuild with the append feature".into()),
+            Some("--add") => add = true,
+            Some("--replace") => replace = true,
             _ => return Err(format!("unknown option {arg:?}").into()),
         }
     }
@@ -165,10 +160,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         expired,
         |label| record(label.into(), 0, 0),
         |path, bytes| {
-            let check = |name: &str, result: Result<Vec<u8>, Refused>, limit| {
+            let check = |name: &str, result: Result<Vec<u8>, Refused>, edit| {
                 let len = bytes.len();
                 match result {
-                    Ok(out) => match verify(bytes, &out, limit) {
+                    Ok(out) => match verify(bytes, &out, edit) {
                         Ok(label) => record(label.into(), len, out.len()),
                         Err(reason) => {
                             eprintln!("{}  {name} failed  {reason}", path.display());
@@ -178,14 +173,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     Err(e) => record(format!("{name}  {e}"), len, len),
                 }
             };
-            check("cut", cut(bytes, max), Some(max));
-            #[cfg(feature = "append")]
-            if append && !expired() {
-                if let Some(kind) = content(path) {
-                    check("append", mipprs::append(bytes, kind), None);
-                } else {
-                    record("append skipped interface".into(), bytes.len(), bytes.len());
+            check("resize", resize(bytes, max), Edit::Resize(max));
+            for (enabled, name, edit) in
+                [(add, "add", Edit::Add), (replace, "replace", Edit::Replace)]
+            {
+                if !enabled || expired() {
+                    continue;
                 }
+                let Some(kind) = content(path) else {
+                    record(
+                        format!("{name} skipped interface"),
+                        bytes.len(),
+                        bytes.len(),
+                    );
+                    continue;
+                };
+                let build = if matches!(edit, Edit::Add) {
+                    mipprs::add
+                } else {
+                    mipprs::replace
+                };
+                check(name, build(bytes, kind), edit);
             }
         },
     )?;
@@ -199,9 +207,73 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(feature = "append")]
+    use mipprs::{add, replace, Content};
     use std::path::Path;
-    use texcore::dds::{dds_bytes_cube, DdsDesc, Format, ResolvedHeader};
+    use texcore::dds::{dds_bytes, dds_bytes_cube, DdsDesc, Format, ResolvedHeader};
+
+    const R8: DdsDesc = DdsDesc {
+        width: 2,
+        height: 2,
+        format: Format::R8,
+        srgb: false,
+        header: ResolvedHeader::Dx10,
+    };
+
+    #[test]
+    fn rejects_invalid_shapes_and_unsupported_formats() {
+        let b = dds_bytes(&R8, &[vec![0; 4]]).unwrap();
+        for (at, value) in [(132, 0), (140, 0), (140, 2)] {
+            let mut bad = b.clone();
+            bad[at] = value;
+            if value == 2 {
+                bad.extend_from_slice(&[0; 4]);
+            }
+            for edit in [Edit::Resize(1), Edit::Add, Edit::Replace] {
+                assert_eq!(verify(&bad, &bad, edit), Err("invalid texture shape"));
+            }
+        }
+
+        let dx10 = |format: DdsPixelFormat| {
+            let mut bytes = b.clone();
+            bytes[128..132].copy_from_slice(&format.dxgi().to_le_bytes());
+            bytes.resize(148 + format.level_size(2, 2), 0);
+            bytes
+        };
+        let desc = DdsDesc {
+            format: Format::L16,
+            header: ResolvedHeader::Legacy,
+            ..R8
+        };
+        let mut la8 = dds_bytes(&desc, &[vec![0; 8]]).unwrap();
+        la8[93] = 0; // Move the high byte from luminance to alpha.
+        la8[105] = 0xff;
+        for bad in [
+            dx10(DdsPixelFormat::Bc6hSf16),
+            dx10(DdsPixelFormat::Rgba32f),
+            la8,
+        ] {
+            for edit in [Edit::Add, Edit::Replace] {
+                assert_eq!(verify(&bad, &bad, edit), Err("unsupported format"));
+            }
+        }
+    }
+
+    fn rejects_damage(b: &[u8], out: &[u8], edit: Edit, header: &[usize], mip: &[usize]) {
+        let mut bad = out.to_vec();
+        for (offsets, reason) in [(header, "changed header"), (mip, "changed mip")] {
+            for &at in offsets {
+                bad[at] ^= 1;
+                assert_eq!(verify(b, &bad, edit), Err(reason), "byte {at}");
+                bad[at] ^= 1;
+            }
+        }
+        assert_eq!(
+            verify(b, &out[..out.len() - 1], edit),
+            Err("unreadable output")
+        );
+        bad.push(0);
+        assert_eq!(verify(b, &bad, edit), Err("wrong payload length"));
+    }
 
     #[test]
     fn detects_changed_header_and_last_face() {
@@ -214,40 +286,74 @@ mod tests {
         };
         let levels: Vec<_> = (0..6).flat_map(|i| [vec![i; 32], vec![i + 1; 8]]).collect();
         let b = dds_bytes_cube(&desc, &levels).unwrap();
-        assert!(verify(&b, &b, Some(8)).is_err());
-        let out = mipprs::cut(&b, 4).unwrap();
-        verify(&b, &out, Some(4)).unwrap();
-        for at in [20, 35, 144, out.len() - 1] {
-            let mut bad = out.clone();
-            bad[at] ^= 1;
-            assert!(verify(&b, &bad, Some(4)).is_err());
+        for edit in [Edit::Add, Edit::Replace] {
+            assert_eq!(verify(&b, &b, edit), Err("cube map"));
         }
+        assert_eq!(verify(&b, &b, Edit::Resize(8)), Err("already fits"));
+        let out = resize(&b, 4).unwrap();
+        assert_eq!(verify(&b, &out, Edit::Resize(4)), Ok("resize verified"));
+        rejects_damage(&b, &out, Edit::Resize(4), &[20, 35, 144], &[out.len() - 1]);
     }
 
-    #[cfg(feature = "append")]
     #[test]
-    fn verifies_converted_bc2_and_rejects_damage() {
-        let desc = DdsDesc {
-            width: 4,
-            height: 4,
-            format: Format::Bc3,
-            srgb: true,
-            header: ResolvedHeader::Dx10,
-        };
-        let mut b = texcore::dds::dds_bytes(&desc, &[vec![0; 16]]).unwrap();
-        b[128] = 75;
-        b[148..156].fill(0x77);
-        let out = mipprs::append(&b, mipprs::Content::Linear).unwrap();
-        verify(&b, &out, None).unwrap();
-        assert!(verify(&out, &out, None).is_err());
-        for (at, value) in [(128, 77), (156, 1), (148, 128), (148, 20)] {
-            let mut bad = out.clone();
-            bad[at] = value;
-            assert!(verify(&b, &bad, None).is_err());
+    fn verifies_single_level_and_full_chain() {
+        let b = dds_bytes(&R8, &[vec![0; 4]]).unwrap();
+        let full = add(&b, Content::Linear).unwrap();
+        assert_eq!(verify(&b, &full, Edit::Add), Ok("add verified"));
+        for input in [&b, &full] {
+            let out = replace(input, Content::Linear).unwrap();
+            assert_eq!(verify(input, &out, Edit::Replace), Ok("replace verified"));
         }
+        let pixel = resize(&full, 1).unwrap();
+        assert_eq!(
+            verify(&pixel, &pixel, Edit::Replace),
+            Err("no levels to build")
+        );
     }
 
-    #[cfg(feature = "append")]
+    #[test]
+    fn verifies_dxt3_and_rejects_damage() {
+        let desc = DdsDesc {
+            width: 8,
+            height: 8,
+            format: Format::Bc3,
+            srgb: false,
+            header: ResolvedHeader::Legacy,
+        };
+        let mut b = dds_bytes(&desc, &[vec![0x77; 64], vec![0x33; 16]]).unwrap();
+        b[84..88].copy_from_slice(b"DXT3");
+        let mut added = add(&b, Content::Linear).unwrap();
+        let replaced = replace(&b, Content::Linear).unwrap();
+        assert_eq!(verify(&added, &added, Edit::Add), Err("no levels to build"));
+        for tag in [b'2', b'4'] {
+            b[87] = tag;
+            added[87] = tag;
+            for edit in [Edit::Add, Edit::Replace] {
+                assert_eq!(verify(&b, &added, edit), Err("premultiplied alpha"));
+            }
+        }
+        b[87] = b'3';
+        added[87] = b'3';
+        for (edit, out, label) in [
+            (Edit::Replace, &replaced, "replace BC2 verified"),
+            (Edit::Add, &added, "add BC2 verified"),
+        ] {
+            assert_eq!(verify(&b, out, edit), Ok(label));
+            rejects_damage(&b, out, edit, &[87], &[128, 136, 128 + 63]);
+        }
+        assert_eq!(verify(&b, &replaced, Edit::Add), Err("changed mip"));
+
+        b[87] = b'2';
+        for build in [add, replace] {
+            assert!(matches!(
+                build(&b, Content::Linear),
+                Err(Refused::Premultiplied("DXT2"))
+            ));
+        }
+        let smaller = resize(&b, 4).unwrap();
+        assert_eq!(verify(&b, &smaller, Edit::Resize(4)), Ok("resize verified"));
+    }
+
     #[test]
     fn recognises_names_and_skips_interface() {
         use mipprs::Content::*;

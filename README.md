@@ -1,6 +1,7 @@
 # MippRs
 
-Makes DDS textures smaller or adds missing mips. Existing mips stay byte for byte identical with one exception.
-Adding mips to BC2 converts the file to BC3 and re-encodes only the alpha of existing blocks.
+MippRs re-exports Tessalith’s DDS mip tools at `5132b8bcd`.
+Resize a texture, add missing mips or rebuild everything below the top mip.
+Every edit preserves kept mips byte for byte. DXT3 stays DXT3.
 
-See [the backend spec](docs/backend.md) for the library and the check and quality examples.
+See [alpha handling and examples](docs/backend.md).
