@@ -32,12 +32,12 @@ checksum = "f09c37bc0e9f0924b7dae9988265ef3c76c88538f41a3b06caf4bed07cee5226"
 [[package]]
 name = "bcenc"
 version = "3.8.0"
-source = "git+https://github.com/Alistra-za/Tessalith?rev=5132b8bcd#5132b8bcd42c572b53b447d89f3accb0b202d561"
+source = "git+https://github.com/Alistra-za/Tessalith?rev=30f886a48#30f886a48b88d7e54d8b20d2f5b276a5cf332594"
 
 [[package]]
 name = "bcrdo"
 version = "3.8.0"
-source = "git+https://github.com/Alistra-za/Tessalith?rev=5132b8bcd#5132b8bcd42c572b53b447d89f3accb0b202d561"
+source = "git+https://github.com/Alistra-za/Tessalith?rev=30f886a48#30f886a48b88d7e54d8b20d2f5b276a5cf332594"
 dependencies = [
  "bcdec_rs",
  "bcenc",
@@ -187,7 +187,7 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 [[package]]
 name = "encoders-sys"
 version = "3.8.0"
-source = "git+https://github.com/Alistra-za/Tessalith?rev=5132b8bcd#5132b8bcd42c572b53b447d89f3accb0b202d561"
+source = "git+https://github.com/Alistra-za/Tessalith?rev=30f886a48#30f886a48b88d7e54d8b20d2f5b276a5cf332594"
 dependencies = [
  "cc",
 ]
@@ -195,7 +195,7 @@ dependencies = [
 [[package]]
 name = "engine"
 version = "3.8.0"
-source = "git+https://github.com/Alistra-za/Tessalith?rev=5132b8bcd#5132b8bcd42c572b53b447d89f3accb0b202d561"
+source = "git+https://github.com/Alistra-za/Tessalith?rev=30f886a48#30f886a48b88d7e54d8b20d2f5b276a5cf332594"
 dependencies = [
  "bcdec_rs",
  "bcenc",
@@ -433,7 +433,7 @@ checksum = "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6"
 [[package]]
 name = "lz4f"
 version = "3.8.0"
-source = "git+https://github.com/Alistra-za/Tessalith?rev=5132b8bcd#5132b8bcd42c572b53b447d89f3accb0b202d561"
+source = "git+https://github.com/Alistra-za/Tessalith?rev=30f886a48#30f886a48b88d7e54d8b20d2f5b276a5cf332594"
 dependencies = [
  "cc",
  "thiserror",
@@ -662,7 +662,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 [[package]]
 name = "rrefine"
 version = "3.8.0"
-source = "git+https://github.com/Alistra-za/Tessalith?rev=5132b8bcd#5132b8bcd42c572b53b447d89f3accb0b202d561"
+source = "git+https://github.com/Alistra-za/Tessalith?rev=30f886a48#30f886a48b88d7e54d8b20d2f5b276a5cf332594"
 dependencies = [
  "half",
 ]
@@ -844,7 +844,7 @@ dependencies = [
 [[package]]
 name = "texcore"
 version = "3.8.0"
-source = "git+https://github.com/Alistra-za/Tessalith?rev=5132b8bcd#5132b8bcd42c572b53b447d89f3accb0b202d561"
+source = "git+https://github.com/Alistra-za/Tessalith?rev=30f886a48#30f886a48b88d7e54d8b20d2f5b276a5cf332594"
 dependencies = [
  "bcdec_rs",
  "bytemuck",

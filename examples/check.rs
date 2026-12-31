@@ -68,6 +68,11 @@ fn verify(input: &[u8], out: &[u8], edit: Edit) -> Result<&'static str, &'static
             }
         }
     } else {
+        if old.dx10.is_some_and(|d| d.misc2 & 7 == 2)
+            && engine::dds_report::carries_alpha(old.format)
+        {
+            return Err("premultiplied alpha");
+        }
         if old.is_cubemap {
             return Err("cube map");
         }
@@ -207,7 +212,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mipprs::{add, replace, Content};
+    use mipprs::{add, replace, Alpha, Content};
     use std::path::Path;
     use texcore::dds::{dds_bytes, dds_bytes_cube, DdsDesc, Format, ResolvedHeader};
 
@@ -297,7 +302,8 @@ mod tests {
 
     #[test]
     fn verifies_single_level_and_full_chain() {
-        let b = dds_bytes(&R8, &[vec![0; 4]]).unwrap();
+        let mut b = dds_bytes(&R8, &[vec![0; 4]]).unwrap();
+        b[144] = 0x82; // R8 has no alpha, so the premultiplied mark is ignored.
         let full = add(&b, Content::Linear).unwrap();
         assert_eq!(verify(&b, &full, Edit::Add), Ok("add verified"));
         for input in [&b, &full] {
@@ -309,6 +315,45 @@ mod tests {
             verify(&pixel, &pixel, Edit::Replace),
             Err("no levels to build")
         );
+    }
+
+    #[test]
+    fn rejects_premultiplied_dx10_except_for_resize() {
+        let desc = DdsDesc {
+            width: 4,
+            height: 4,
+            format: Format::Rgba8,
+            ..R8
+        };
+        let mut b = dds_bytes(&desc, &[vec![0; 64], vec![0; 16]]).unwrap();
+        let mut full = add(&b, Content::Linear).unwrap();
+        b[144] = 0x82; // Alpha mode 2 with an unrelated high bit set.
+        full[144] = b[144];
+        for build in [add, replace] {
+            assert!(matches!(
+                build(&b, Content::Linear),
+                Err(Refused::Premultiplied("DX10"))
+            ));
+        }
+        for edit in [Edit::Add, Edit::Replace] {
+            assert_eq!(verify(&b, &full, edit), Err("premultiplied alpha"));
+        }
+        let smaller = resize(&b, 2).unwrap();
+        assert_eq!(verify(&b, &smaller, Edit::Resize(2)), Ok("resize verified"));
+    }
+
+    #[test]
+    fn data_averages_colour_even_at_zero_alpha() {
+        let desc = DdsDesc {
+            height: 1,
+            format: Format::Rgba8,
+            ..R8
+        };
+        let mut b = dds_bytes(&desc, &[vec![255, 0, 0, 0, 0, 255, 0, 200]]).unwrap();
+        b[128] = 28; // DXGI R8G8B8A8_UNORM. The writer defaults to BGRA.
+        let out = add(&b, Content::Colour(Alpha::Data)).unwrap();
+        // Half intensity in linear light is 188 in sRGB. Alpha is the plain mean.
+        assert_eq!(&out[b.len()..], &[188, 188, 0, 100]);
     }
 
     #[test]

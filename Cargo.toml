@@ -8,8 +8,8 @@ rust-version = "1.100"
 description = "Resize DDS textures and add or replace mips with Tessalith"
 
 [dependencies]
-texcore = { git = "https://github.com/Alistra-za/Tessalith", rev = "5132b8bcd" }
-engine = { git = "https://github.com/Alistra-za/Tessalith", rev = "5132b8bcd" }
+texcore = { git = "https://github.com/Alistra-za/Tessalith", rev = "30f886a48" }
+engine = { git = "https://github.com/Alistra-za/Tessalith", rev = "30f886a48" }
 
 [dev-dependencies]
 rayon = "1"

@@ -1,6 +1,6 @@
 # DDS mip editing
 
-MippRs only re-exports the API. The mip code and tests live in Tessalith at `5132b8bcd`.
+MippRs only re-exports the API. The mip code and tests live in Tessalith at `30f886a48`.
 Change `texcore::mip_edit` and `engine::mip_edit` there.
 
 ## Choosing an edit
@@ -20,12 +20,14 @@ Use `read_dds_header` to get a `DdsFile` for previews.
 
 Every edit preserves kept mips byte for byte in every format. DXT3 stays DXT3.
 `add` and `replace` require a single 2D texture. They refuse signed BC6H, A8L8 and RGBA32F.
-Only `resize` accepts DXT2 and DXT4. Their colour is already multiplied by alpha.
-Filtering it again as straight colour would apply alpha twice.
-Both `add` and `replace` return `Refused::Premultiplied` for these files.
-The library detects premultiplied alpha only from the DXT2 and DXT4 tags.
-Do not pass other premultiplied files to `add` or `replace` as colour.
-This includes DX10 files with alpha mode 2 in `misc_flags2`.
+
+`add`, `replace` and `levels_to_add` return `Refused::Premultiplied` for DXT2 and DXT4.
+For DX10, alpha mode 2 marks premultiplied alpha.
+The same calls return `Refused::Premultiplied("DX10")` if the mark is set and the format carries alpha.
+They ignore the mark on formats without alpha.
+`resize` accepts DXT2, DXT4 and marked DX10 files.
+The library cannot detect unmarked premultiplied alpha.
+Do not pass such files to `add` or `replace` as colour.
 
 ## Colour and transparency
 
@@ -33,19 +35,22 @@ This includes DX10 files with alpha mode 2 in `misc_flags2`.
 New mips can look slightly brighter than those made by authors’ tools.
 `Normal` and `ModelSpaceNormal` renormalise vectors. `Linear` averages stored values.
 
-`Content::Colour` treats alpha as opacity. `Opaque` discards alpha in new mips.
-If alpha stores a mask or gloss, `Blend` uses it to weight RGB. `Cutout` changes it.
+`Opaque` discards alpha in new mips. `Blend` weights RGB by alpha.
+`Cutout` aims to preserve the fraction of top-level pixels above the alpha threshold.
 Kept mips retain their alpha.
 
-BC1 keeps holes in new mips only with `Blend` or `Cutout`.
-The top mip must also contain a fully transparent texel.
-Otherwise the new BC1 mips are opaque.
+Use `Content::Colour(Alpha::Data)` for a mask or gloss in alpha.
+It averages alpha separately and counts colour even at zero alpha.
+BC1 rounds alpha to opaque at 128 or above and to transparent black below 128.
+BC2 rounds alpha to the nearest of 16 values.
+
+With `Blend` or `Cutout`, new BC1 mips can have holes only if level 0 has a fully transparent texel.
+With `Data`, that texel must be in the smallest existing level for `add` or in level 0 for `replace`.
 
 The library never asks before losing transparency. Your app must ask the user.
 Tessalith’s `crates/cli/src/mip.rs` requires an explicit `--alpha` choice for colour
 if any alpha is below 1.0 or NaN at level 0. For `add` it also checks the smallest existing level.
-The choices are `opaque`, `blend` and `cutout`. Cutout aims to preserve the fraction
-of top-level pixels above the threshold.
+The choices are `opaque`, `blend`, `cutout` and `data`.
 
 ## Examples
 
