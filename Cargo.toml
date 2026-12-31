@@ -13,6 +13,9 @@ texcore = { git = "https://github.com/Alistra-za/Tessalith", rev = "ce464bf2f" }
 engine = { git = "https://github.com/Alistra-za/Tessalith", rev = "ce464bf2f", optional = true }
 thiserror = "2"
 
+[dev-dependencies]
+rayon = "1"
+
 [features]
 default = ["append"]
 append = ["dep:engine"]

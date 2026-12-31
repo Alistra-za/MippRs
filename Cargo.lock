@@ -470,6 +470,7 @@ name = "mipprs"
 version = "0.1.0"
 dependencies = [
  "engine",
+ "rayon",
  "texcore",
  "thiserror",
 ]
