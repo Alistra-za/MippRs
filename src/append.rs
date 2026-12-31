@@ -56,7 +56,9 @@ fn profile(content: Content, format: Format) -> Profile {
 // The engine applies coverage in its private pipeline, after build_chain.
 fn preserve_coverage(level: &mut Rgba32F, target: f64, threshold: u8) {
     let count = (level.px.len() as f64 * target).round() as usize;
-    let mut indices: Vec<_> = (0..level.px.len()).collect();
+    let mut indices: Vec<_> = (0..level.px.len())
+        .filter(|&i| level.px[i][3] >= f32::MIN_POSITIVE)
+        .collect();
     if count > 0 && count < indices.len() {
         // Scatter ties across flat areas instead of filling from the top left.
         let scatter = |i: usize| (i as u32).wrapping_mul(0x9e37_79b9);
@@ -67,19 +69,78 @@ fn preserve_coverage(level: &mut Rgba32F, target: f64, threshold: u8) {
         });
     }
     // Leave two codes of room for block compression error.
-    let pass = f32::from(threshold.saturating_add(3)) / 255.;
-    let fail = f32::from(threshold.saturating_sub(2)) / 255.;
+    let pass = threshold.saturating_add(3);
+    let fail = threshold.saturating_sub(2);
     for (rank, i) in indices.into_iter().enumerate() {
         let alpha = &mut level.px[i][3];
-        *alpha = if rank < count {
-            alpha.max(pass)
-        } else {
-            alpha.min(fail)
-        };
+        let code = code8(*alpha);
+        // Ranking keeps both sides intact at the target. A zero target keeps both too.
+        let keep = rank < count || (count == 0 && code > threshold);
+        if keep && code < pass {
+            *alpha = f32::from(pass) / 255.;
+        } else if !keep && code > fail {
+            *alpha = f32::from(fail) / 255.;
+        }
     }
 }
 
+// Texcore's BC3 interpolator adds one before division. bcenc's BC4 palette rounds instead.
+fn palette(a: u8, b: u8) -> [u8; 8] {
+    let mut p = [a, b, 0, 0, 0, 0, 0, 255];
+    let steps = if a > b { 7 } else { 5 };
+    for i in 1..steps {
+        p[i + 1] = (((steps - i) * a as usize + i * b as usize + 1) / steps) as u8;
+    }
+    p
+}
+
+fn bc3_alpha(alpha: &[u8; 16], cut: Option<u8>) -> [u8; 8] {
+    let bytes = bcenc::bc4_encode_alpha_max(alpha, cut.unwrap_or(128));
+    let Some(cut) = cut else { return bytes };
+    let p = palette(bytes[0], bytes[1]);
+    let bits = u64::from_le_bytes(bytes);
+    let same_side = |a: u8, b: u8| (a < cut) == (b < cut);
+    if alpha
+        .iter()
+        .enumerate()
+        .all(|(i, &a)| same_side(a, p[(bits >> (16 + 3 * i)) as usize & 7]))
+    {
+        return bytes;
+    }
+
+    // The guard only compares flip counts. Retry the 16x16 source endpoints
+    // with nearest same-side selectors. (238,0) covers every cut within 17
+    // except cuts above 238, where (255,17) does.
+    let mut best = bcenc::bc4::Best::new();
+    for e0 in (0..=255).step_by(17) {
+        'pair: for e1 in (0..=255).step_by(17) {
+            let p = palette(e0, e1);
+            let mut err = 0;
+            let mut sels = [0; 16];
+            for (i, &a) in alpha.iter().enumerate() {
+                let Some((j, &b)) = p
+                    .iter()
+                    .enumerate()
+                    .filter(|&(_, &b)| same_side(a, b))
+                    .min_by_key(|&(_, &b)| a.abs_diff(b))
+                else {
+                    continue 'pair;
+                };
+                let delta = a.abs_diff(b);
+                err += u32::from(delta).pow(2);
+                if delta > 17 || err >= best.err {
+                    continue 'pair;
+                }
+                sels[i] = j as u8;
+            }
+            best = bcenc::bc4::Best { e0, e1, sels, err };
+        }
+    }
+    best.bytes()
+}
+
 /// Add mips down to 1x1, returning [`Refused::NothingToDo`] for a full chain.
+/// Adding mips to BC2 converts the whole file to BC3, preserving old colour blocks.
 pub fn append(bytes: &[u8], content: Content) -> Result<Vec<u8>, Refused> {
     let dds = read_dds_header(bytes, bytes.len() as u64)?;
     let missing = mips_to_append(&dds)?;
@@ -96,18 +157,22 @@ pub fn append(bytes: &[u8], content: Content) -> Result<Vec<u8>, Refused> {
         Ok::<_, Refused>(Rgba32F { width, height, px })
     };
     let last = dds.levels.len() - 1;
-    let base = decode(last)?;
+    let mut base = decode(last)?;
     let mut coverage = None;
-    if p.alpha.policy == AlphaPolicy::Cutout
-        || (format == Format::Bc1 && p.alpha.policy == AlphaPolicy::Blend)
+    let fit = p.alpha.policy == AlphaPolicy::Cutout && p.alpha.threshold < 255;
+    if fit
+        || (format == Format::Bc1
+            && matches!(p.alpha.policy, AlphaPolicy::Blend | AlphaPolicy::Cutout))
     {
         let top = if last == 0 { &base } else { &decode(0)? };
-        let passing = top
-            .px
-            .iter()
-            .filter(|px| code8(px[3]) > p.alpha.threshold)
-            .count();
-        coverage = Some(passing as f64 / top.px.len() as f64);
+        if fit {
+            let passing = top
+                .px
+                .iter()
+                .filter(|px| code8(px[3]) > p.alpha.threshold)
+                .count();
+            coverage = Some(passing as f64 / top.px.len() as f64);
+        }
         p.encoder.bc1_alpha = format == Format::Bc1 && top.px.iter().any(|px| px[3] == 0.);
     }
     if format == Format::Bc1 && !p.encoder.bc1_alpha {
@@ -121,6 +186,16 @@ pub fn append(bytes: &[u8], content: Content) -> Result<Vec<u8>, Refused> {
     // Float output formats also override the vector domain for normals.
     p.mips.levels = MipLevels::Keyword(MipKeyword::None);
     let signed = format == Format::Rgba16f && matches!(content, Content::Linear);
+    if signed {
+        // The stored domain would replace infinities with LDR endpoints.
+        for v in base.px.as_flattened_mut() {
+            *v = if v.is_nan() {
+                0.
+            } else {
+                v.clamp(-65504., 65504.)
+            };
+        }
+    }
     p.format = if format.is_hdr()
         && !signed
         && !matches!(content, Content::Normal | Content::ModelSpaceNormal)
@@ -150,6 +225,21 @@ pub fn append(bytes: &[u8], content: Content) -> Result<Vec<u8>, Refused> {
     patch(&mut out, 8, dds.flags | DDSD_MIPMAPCOUNT);
     patch(&mut out, 28, (dds.levels.len() + missing) as u32);
     patch(&mut out, 108, dds.caps | DDSCAPS_COMPLEX | DDSCAPS_MIPMAP);
+    if let DdsPixelFormat::Bc2 { srgb } = dds.format {
+        if dds.dx10.is_some() {
+            patch(&mut out, 128, if srgb { 78 } else { 77 });
+        } else {
+            out[87] += 2; // DXT2 and DXT4 both signal premultiplied alpha.
+        }
+        let cut = match content {
+            Content::Colour(Alpha::Cutout { threshold }) => threshold.checked_add(1),
+            _ => Some(128),
+        };
+        for block in out[offset..].as_chunks_mut::<16>().0 {
+            let alpha = std::array::from_fn(|i| ((block[i / 2] >> (4 * (i % 2))) & 15) * 17);
+            block[..8].copy_from_slice(&bc3_alpha(&alpha, cut));
+        }
+    }
     for mut level in chain.into_iter().skip(1) {
         if let Some(target) = coverage {
             preserve_coverage(&mut level, target, p.alpha.threshold);

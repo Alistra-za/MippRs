@@ -469,6 +469,7 @@ dependencies = [
 name = "mipprs"
 version = "0.1.0"
 dependencies = [
+ "bcenc",
  "engine",
  "rayon",
  "texcore",

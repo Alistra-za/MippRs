@@ -1,4 +1,4 @@
-//! Cuts or adds DDS mips; the mips that stay are copied byte for byte.
+//! Cuts or adds DDS mips. Only appending to BC2 changes existing mips, converting them to BC3.
 
 #![forbid(unsafe_code)]
 
@@ -66,7 +66,7 @@ fn encoder(format: DdsPixelFormat) -> Result<Format, Refused> {
     use DdsPixelFormat::*;
     match format {
         Rgba8 { .. } | Bgrx8 => Ok(Format::Rgba8),
-        Bc2 { .. } => Err(Refused::Unsupported("BC2")),
+        Bc2 { .. } => Ok(Format::Bc3),
         Bc6hSf16 => Err(Refused::Unsupported("signed BC6H")),
         La8 => Err(Refused::Unsupported("A8L8")),
         Rgba32f => Err(Refused::Unsupported("RGBA32F")),
@@ -75,6 +75,7 @@ fn encoder(format: DdsPixelFormat) -> Result<Format, Refused> {
 }
 
 /// How many mips are missing down to 1x1. Header only.
+/// A nonzero result for BC2 means appending will convert the file to BC3.
 pub fn mips_to_append(dds: &DdsFile) -> Result<usize, Refused> {
     check_shape(dds)?;
     if dds.is_cubemap {
