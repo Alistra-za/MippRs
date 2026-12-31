@@ -1,0 +1,21 @@
+[package]
+name = "mipprs"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+rust-version = "1.100"
+description = "Cuts or adds DDS mips; the mips that stay are copied byte for byte"
+
+[dependencies]
+texcore = { git = "https://github.com/Alistra-za/Tessalith", rev = "ce464bf2f" }
+# Mip filters and block encoders, only for adding mips.
+engine = { git = "https://github.com/Alistra-za/Tessalith", rev = "ce464bf2f", optional = true }
+thiserror = "2"
+
+[features]
+default = ["append"]
+append = ["dep:engine"]
+
+[profile.dev]
+opt-level = 1
