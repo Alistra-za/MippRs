@@ -15,7 +15,7 @@ fn no_file_gives_defaults_and_first_save_round_trips() {
     for part in [
         "# MippRs settings. The window writes this file and keeps your comments.",
         "preset = \"make-mipmaps\" # make-mipmaps, make-mipmaps-compress, quality, balanced, performance, custom",
-        "# max: a size, \"none\", \"half\", \"quarter\", \"colour\" or \"half-colour\"",
+        "# max: a size, \"none\", \"half\", \"quarter\", \"colour\", \"half-colour\" or \"quarter-colour\"",
         "colour = { max = 2048, min = 256 }",
         "mode = \"add\" # add or rebuild",
         "summary_first = false # show what would change before writing",
@@ -77,6 +77,7 @@ fn every_value_round_trips() {
             Type::Shine => Max::QuarterOwn,
             Type::Parallax => Max::NoLimit,
             Type::Complex => Max::HalfOfColour,
+            Type::Rmaos => Max::QuarterOfColour,
             _ => Max::Side(16384),
         };
         settings.sizes.insert(ty, Sizes { max, min: 64 });
@@ -293,6 +294,11 @@ fn errors_name_the_line() {
         ("[resize.sizes]\ncolour = { max = 'colour' }", 2, "colour"),
         (
             "[resize.sizes]\npbr-colour = { max = 'half-colour' }",
+            2,
+            "colour",
+        ),
+        (
+            "[resize.sizes]\ncolour = { max = 'quarter-colour' }",
             2,
             "colour",
         ),

@@ -122,6 +122,16 @@ pub enum Max {
     QuarterOwn,
     SameAsColour,
     HalfOfColour,
+    QuarterOfColour,
+}
+
+impl Max {
+    pub fn follows_colour(self) -> bool {
+        matches!(
+            self,
+            Self::SameAsColour | Self::HalfOfColour | Self::QuarterOfColour
+        )
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

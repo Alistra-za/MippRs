@@ -218,6 +218,7 @@ fn size(fact: &Fact, max: Max, min: u32, colour: Option<u32>) -> (u32, u32) {
         (Max::QuarterOwn, _) => long(current) / 4,
         (Max::SameAsColour, Some(n)) => n,
         (Max::HalfOfColour, Some(n)) => n / 2,
+        (Max::QuarterOfColour, Some(n)) => n / 4,
         _ => return current,
     };
     while long(current) > limit.max(1) {
@@ -306,7 +307,7 @@ fn plan_one(
         for (ty, row) in std::iter::once((primary, line)).chain(others) {
             let main = &s.sizes[&ty];
             let mut max = row.max.unwrap_or(main.max);
-            if matches!(max, Max::SameAsColour | Max::HalfOfColour) {
+            if max.follows_colour() {
                 if ty.is_colour() {
                     max = main.max;
                 } else if is_colour {

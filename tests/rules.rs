@@ -302,6 +302,22 @@ fn relative_sizes_follow_the_resized_colour() {
 }
 
 #[test]
+fn parallax_can_be_a_quarter_of_the_resized_colour() {
+    let mut s = Settings {
+        resize: true,
+        ..Settings::default()
+    };
+    s.sizes.get_mut(&Parallax).unwrap().max = QuarterOfColour;
+    let colour = texture(Colour, 4096);
+    let mut map = texture(Parallax, 4096);
+    map.colours = vec![colour.path.clone()];
+    let edits = plan(&s, &[map.clone(), colour]).unwrap();
+    assert_eq!(edits[0].to, Some((512, 512)));
+    assert_eq!(edits[1].to, Some((2048, 2048)));
+    assert_eq!(edit(&s, &map).to, None);
+}
+
+#[test]
 fn a_rule_line_overrides_only_what_it_sets() {
     let mut r = rule(Match::TexturePath("**".into()));
     r.lines[0].max = Some(Side(512));
