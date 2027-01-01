@@ -1,8 +1,9 @@
-//! Tessalith's DDS mip editing and header reader.
+//! Texture rules and settings, with Tessalith's DDS mip editing and header reader.
 
 #![forbid(unsafe_code)]
 
 pub mod config;
+pub mod rules;
 pub mod settings;
 
 pub use engine::mip_edit::{
