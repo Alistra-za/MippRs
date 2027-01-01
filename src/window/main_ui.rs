@@ -49,6 +49,7 @@ impl App {
                             self.start();
                         }
                     }
+                    self.clear_stale_hint();
                     self.status_line(ui, status);
                 });
             });
@@ -108,7 +109,7 @@ impl App {
     }
 }
 
-fn group(ui: &mut Ui, title: &str, contents: impl FnOnce(&mut Ui)) {
+pub(super) fn group(ui: &mut Ui, title: &str, contents: impl FnOnce(&mut Ui)) {
     ui.add_space(15.);
     let frame = egui::Frame::group(ui.style())
         .inner_margin(egui::Margin {
@@ -122,14 +123,14 @@ fn group(ui: &mut Ui, title: &str, contents: impl FnOnce(&mut Ui)) {
             contents(ui);
         });
     let origin = frame.response.rect.left_top() + vec2(8., -9.);
-    let mut legend = ui.new_child(
-        egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(origin, vec2(180., 18.))),
-    );
+    let size = vec2(frame.response.rect.width() - 16., 18.);
+    let mut legend =
+        ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(origin, size)));
     egui::Frame::new()
         .fill(ui.visuals().panel_fill)
         .inner_margin(egui::Margin::symmetric(4, 0))
         .show(&mut legend, |ui| {
-            ui.strong(title);
+            ui.add(egui::Label::new(RichText::new(title).strong()).truncate());
         });
 }
 
@@ -167,6 +168,7 @@ fn folder(ui: &mut Ui, name: &str, path: &mut PathBuf, tip: &str) {
         ui.add_sized(
             [width, 26.],
             egui::TextEdit::singleline(&mut shown)
+                .align(egui::Align2::LEFT_CENTER)
                 .hint_text(name)
                 .background_color(ui.visuals().text_edit_bg_color())
                 .margin(egui::Margin::symmetric(4, 2)),
@@ -185,7 +187,7 @@ fn folder(ui: &mut Ui, name: &str, path: &mut PathBuf, tip: &str) {
     });
 }
 
-fn combo<T: PartialEq>(
+pub(super) fn combo<T: PartialEq>(
     ui: &mut Ui,
     name: &str,
     width: f32,
@@ -267,6 +269,8 @@ fn preset(ui: &mut Ui, s: &mut Settings, compress: bool) {
     });
 }
 
+pub(super) const MINS: [u32; 6] = [4096, 2048, 1024, 512, 256, 128];
+
 const MAXES: [Max; 11] = [
     Max::NoLimit,
     Max::Side(8192),
@@ -281,7 +285,13 @@ const MAXES: [Max; 11] = [
     Max::HalfOfColour,
 ];
 
-fn max_text(max: &Max) -> String {
+pub(super) fn maxes(ty: Option<Type>) -> impl Iterator<Item = Max> {
+    MAXES.into_iter().filter(move |m| {
+        !ty.is_some_and(Type::is_colour) || !matches!(m, Max::SameAsColour | Max::HalfOfColour)
+    })
+}
+
+pub(super) fn max_text(max: &Max) -> String {
     match max {
         Max::NoLimit => "No limit",
         Max::Side(n) => return n.to_string(),
@@ -329,15 +339,12 @@ fn resize(ui: &mut Ui, s: &mut Settings) {
                 ui.set_width(label_width);
                 ui.label(label).on_hover_text(tip);
             });
-            let maxes = MAXES
-                .into_iter()
-                .filter(|m| !ty.is_colour() || !matches!(m, Max::SameAsColour | Max::HalfOfColour));
             combo(
                 ui,
                 &format!("{label} max"),
                 max_width,
                 &mut sizes.max,
-                maxes,
+                maxes(Some(ty)),
                 max_text,
             )
             .on_hover_text(tip);
@@ -346,7 +353,7 @@ fn resize(ui: &mut Ui, s: &mut Settings) {
                 &format!("{label} min"),
                 min_width,
                 &mut sizes.min,
-                [4096, 2048, 1024, 512, 256, 128],
+                MINS,
                 u32::to_string,
             )
             .on_hover_text(tip);
@@ -354,7 +361,7 @@ fn resize(ui: &mut Ui, s: &mut Settings) {
     }
 }
 
-fn type_tip(ty: Type) -> &'static str {
+pub(super) fn type_tip(ty: Type) -> &'static str {
     match ty {
         Type::Colour => "These textures give objects their colour.",
         Type::Normal => "Normal maps make a flat surface look bumpy.",

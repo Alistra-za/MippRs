@@ -1,5 +1,6 @@
 pub mod look;
 mod main_ui;
+mod rules_ui;
 
 use std::path::{Path, PathBuf};
 
@@ -39,6 +40,8 @@ pub struct App {
     pub message: Option<String>,
     pub rules_open: bool,
     pub selected: usize,
+    path_checks: egui::cache::FrameCache<Option<String>, rules_ui::PathCheck>,
+    invalid_settings: Option<Box<Settings>>,
     available: Available,
     runner: Box<dyn Runner>,
     opener: Box<dyn FnMut() -> Result<(), String>>,
@@ -68,6 +71,8 @@ impl App {
             message: None,
             rules_open: false,
             selected: 0,
+            path_checks: Default::default(),
+            invalid_settings: None,
             available,
             runner,
             opener: Box::new(|| Ok(())),
@@ -97,6 +102,18 @@ impl App {
         } else {
             return self.save_for(AfterSave::Start);
         };
+        self.invalid_settings = Some(Box::new(s.clone()));
+    }
+
+    fn clear_stale_hint(&mut self) {
+        if self
+            .invalid_settings
+            .as_deref()
+            .is_some_and(|s| s != &self.config.settings)
+        {
+            self.invalid_settings = None;
+            self.message = None;
+        }
     }
 
     pub fn save(&mut self) {
@@ -117,6 +134,7 @@ impl App {
 
     fn finish_save(&mut self, action: AfterSave, result: Result<(), ConfigError>) {
         self.question = None;
+        self.invalid_settings = None;
         self.message = None;
         match result {
             Err(ConfigError::ChangedOutside) => self.question = Some(Question::Changed(action)),

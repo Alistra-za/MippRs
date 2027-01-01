@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use eframe::egui::{
     self,
-    accesskit::{Action, Toggled},
+    accesskit::{Action, Role, Toggled},
     Key,
 };
 use egui_kittest::{
@@ -13,7 +13,7 @@ use egui_kittest::{
     Harness,
 };
 use mipprs::config::Config;
-use mipprs::settings::{Match, Max, Preset, Settings, Type};
+use mipprs::settings::{built_in_rules, Kind, Line, Match, Max, Preset, RuleMips, Settings, Type};
 use mipprs::window::{look, App, Available, Runner, Screen, Status};
 
 const ALL: Available = Available {
@@ -30,6 +30,7 @@ const READY: &str = "Ready. Your original files are never changed.";
 #[derive(Default)]
 struct Calls {
     started: Vec<Settings>,
+    start_error: Option<String>,
     cancelled: usize,
     opened: usize,
 }
@@ -39,6 +40,9 @@ struct Fake(Rc<RefCell<Calls>>);
 
 impl Runner for Fake {
     fn start(&mut self, s: &Settings) -> Result<(), String> {
+        if let Some(error) = &self.0.borrow().start_error {
+            return Err(error.clone());
+        }
         self.0.borrow_mut().started.push(s.clone());
         Ok(())
     }
@@ -218,6 +222,56 @@ fn a_greyed_size_can_still_be_changed() {
     value(&h, "Preset", "Custom");
 }
 
+fn text_in(h: &Window, rect: egui::Rect) -> &egui::epaint::TextShape {
+    h.output()
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(t) if rect.contains(t.pos) => Some(t),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("No text in {rect:?}"))
+}
+
+#[test]
+fn folder_text_lines_up_like_the_profile() {
+    let trial = Trial::new();
+    let h = window(trial.ready());
+    let offset = |field: &str| {
+        let rect = h.get_by_label(field).rect();
+        let t = text_in(&h, rect);
+        t.pos.y + t.galley.size().y / 2. - rect.center().y
+    };
+    let profile = offset("Profile");
+    for field in ["Mod Organizer folder", "Output mod"] {
+        let folder = offset(field);
+        assert!(
+            (folder - profile).abs() <= 1.,
+            "{field}: {folder} vs {profile}"
+        );
+    }
+}
+
+#[test]
+fn edits_clear_start_hints_but_keep_runner_errors() {
+    let trial = Trial::new();
+    let mut app = trial.ready();
+    app.config.settings.profile.clear();
+    let mut h = window(app);
+    click(&mut h, "Start");
+    click(&mut h, "Profile");
+    h.get_by_label("Choose a profile first.");
+    click(&mut h, "Profile: Other");
+    h.get_by_label(READY);
+    trial.fake.0.borrow_mut().start_error = Some("Could not start.".into());
+    click(&mut h, "Start");
+    click(&mut h, PBR);
+    h.get_by_label("Could not start.");
+    h.state_mut().save();
+    h.run();
+    h.get_by_label(READY);
+}
+
 #[test]
 fn start_says_what_is_missing() {
     let trial = Trial::new();
@@ -342,6 +396,7 @@ fn closing_waits_for_a_failed_save() {
     let mut h = window(app);
     click(&mut h, "Resize textures");
     click(&mut h, "Start");
+    click(&mut h, PBR);
     h.get_by_label_contains("Could not read or write mippr.toml.");
     assert!(trial.fake.0.borrow().started.is_empty());
     assert!(!h.state_mut().close_requested());
@@ -434,6 +489,10 @@ fn every_control_has_a_name() {
     ] {
         h.get_by_label(name);
     }
+    check_names(&h);
+}
+
+fn check_names(h: &Window) {
     for node in h.get_all_by(|n| n.data().supports_action(Action::Focus)) {
         assert!(
             node.accesskit_node()
@@ -487,8 +546,364 @@ fn only_a_ready_screen_can_save() {
     assert_eq!(app.config.settings.profile, "Corrected");
 }
 
+fn rules(app: App) -> Window {
+    builder().build_ui_state(|ui, app| app.rules_ui(ui), app)
+}
+
+fn edit(h: &mut Window, name: &str, text: &str) {
+    click(h, name);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.run();
+    if text.is_empty() {
+        press(h, Key::Backspace);
+    } else {
+        h.get_by_label(name).type_text(text);
+        h.run();
+    }
+}
+
+fn choose(h: &mut Window, name: &str, option: &str) {
+    click(h, name);
+    h.get_by_role(Role::ListBox).get_by_label(option).click();
+    h.run();
+}
+
 #[test]
-#[ignore = "Set MIPPRS_PICTURES to the folder for the two window pictures"]
+fn groups_show_only_when_used() {
+    let trial = Trial::new();
+    let mut h = rules(trial.ready());
+    let groups = |h: &Window, singles| {
+        assert_eq!(h.query_by_label("Single textures").is_some(), singles);
+        h.get_by_label("Mesh and texture paths");
+        h.get_by_label("Kinds of things");
+    };
+    groups(&h, false);
+    click(&mut h, "+ New rule");
+    choose(&mut h, "Match by", "Single texture");
+    groups(&h, true);
+    click(&mut h, "Remove rule");
+    groups(&h, false);
+    click(&mut h, "Remove rule");
+    assert!(h.query_by_label("Mesh and texture paths").is_none());
+    for _ in 0..4 {
+        click(&mut h, "Remove rule");
+    }
+    assert!(h.query_by_label("Kinds of things").is_none());
+    click(&mut h, "Restore built-in rules");
+    groups(&h, false);
+}
+
+#[test]
+fn a_new_rule_tops_its_group_and_is_selected() {
+    let trial = Trial::new();
+    let mut h = rules(trial.ready());
+    click(&mut h, "+ New rule");
+    choose(&mut h, "Match by", "Single texture");
+    click(&mut h, "Dragons");
+    click(&mut h, "+ New rule");
+    let s = &h.state().config.settings;
+    assert_eq!(h.state().selected, 1);
+    assert_eq!(s.rules.len(), 7);
+    assert_eq!(s.rules[1].matches, Match::TexturePath(String::new()));
+    assert_eq!(s.rules[1].lines, [Line::default()]);
+    assert_eq!(s.rules[2].shown(), "Face tints");
+    value(&h, "Match by", "Texture path");
+    value(&h, "All types max", "Default");
+}
+
+#[test]
+fn changing_the_match_moves_the_rule() {
+    let trial = Trial::new();
+    let mut h = rules(trial.ready());
+    click(&mut h, "Dragons");
+    for (option, expected) in [
+        ("Mesh path", Match::MeshPath(String::new())),
+        ("Single texture", Match::Texture(String::new())),
+        ("Kind of thing", Match::Kind(Kind::Mountains)),
+    ] {
+        choose(&mut h, "Match by", option);
+        let rules = &h.state().config.settings.rules;
+        let current = &rules[h.state().selected];
+        assert_eq!(current.built_in.as_deref(), Some("dragons"));
+        assert_eq!(current.matches, expected);
+        assert!(rules.iter().map(|r| r.matches.group()).is_sorted());
+    }
+    choose(&mut h, "Kind", "Hair");
+    assert_eq!(
+        h.state().config.settings.rules[h.state().selected].matches,
+        Match::Kind(Kind::Hair)
+    );
+}
+
+#[test]
+fn moving_stops_at_the_group_edge() {
+    let trial = Trial::new();
+    let mut h = rules(trial.ready());
+    click(&mut h, "+ New rule");
+    choose(&mut h, "Match by", "Mesh path");
+    click(&mut h, "Move down");
+    click(&mut h, "Move down");
+    assert_eq!(h.state().selected, 1);
+    assert_eq!(h.state().config.settings.rules[0].shown(), "Face tints");
+    click(&mut h, "Mountains");
+    click(&mut h, "Move up");
+    assert_eq!(h.state().selected, 2);
+    assert_eq!(h.state().config.settings.rules[2].shown(), "Mountains");
+}
+
+#[test]
+fn name_and_note_are_shown() {
+    let trial = Trial::new();
+    let mut h = rules(trial.ready());
+    edit(&mut h, "Display name", "Faces");
+    edit(&mut h, "Note", "For portraits.");
+    h.get_by_role_and_label(Role::Button, "Faces").hover();
+    h.run_steps(6);
+    h.get_by_label("For portraits.");
+    edit(&mut h, "Display name", "");
+    h.get_by_role_and_label(Role::Button, "textures/actors/character/facegendata/**");
+    assert!(h.query_by_label("Faces").is_none());
+}
+
+#[test]
+fn default_and_off_only() {
+    let trial = Trial::new();
+    let mut h = rules(trial.ready());
+    for name in ["All types use", "All types fill", "All types bake"] {
+        value(&h, name, "Default");
+        click(&mut h, name);
+        let list = h.get_by_role(Role::ListBox);
+        assert_eq!(list.get_all_by_role(Role::Button).count(), 2);
+        list.get_by_label("Default");
+        list.get_by_label("Off").click();
+        h.run();
+        value(&h, name, "Off");
+    }
+    choose(&mut h, "All types build", "Rebuild");
+    let line = &h.state().config.settings.rules[0].lines[0];
+    assert!(line.compress_off && line.fill_off && line.bake_off);
+    assert_eq!(line.mips, Some(RuleMips::Rebuild));
+}
+
+#[test]
+fn off_parts_are_marked_and_editable() {
+    let trial = Trial::new();
+    let mut app = trial.ready();
+    app.config.settings.fill = false;
+    app.config.settings.bake = false;
+    let mut h = rules(app);
+    for heading in [
+        "Resize (off)",
+        "Compression (off)",
+        "Mips",
+        "Fill (off)",
+        "Bake (off)",
+    ] {
+        let t = text_in(&h, h.get_by_label(heading).rect());
+        assert_eq!(
+            t.fallback_color.a(),
+            if heading == "Mips" { 255 } else { 115 },
+            "{heading}"
+        );
+    }
+    choose(&mut h, "All types max", "512");
+    choose(&mut h, "All types min", "Default");
+    choose(&mut h, "All types bake", "Off");
+    let s = &h.state().config.settings;
+    let line = &s.rules[0].lines[0];
+    assert!(!s.resize && !s.bake);
+    assert_eq!(line.max, Some(Max::Side(512)));
+    assert_eq!(line.min, None);
+    assert!(line.bake_off);
+    h.state_mut().config.settings.apply(Preset::Balanced);
+    h.run();
+    h.get_by_label("Mips (off)");
+    h.get_by_label("Resize");
+    choose(&mut h, "All types build", "Leave");
+    assert_eq!(
+        h.state().config.settings.rules[0].lines[0].mips,
+        Some(RuleMips::Leave)
+    );
+}
+
+#[test]
+fn rule_columns_line_up_with_long_values() {
+    let trial = Trial::new();
+    let mut app = trial.ready();
+    app.config.settings.rules[0].lines.push(Line {
+        ty: Some(Type::Complex),
+        max: Some(Max::QuarterOwn),
+        mips: Some(RuleMips::Add),
+        ..Line::default()
+    });
+    let mut h = rules(app);
+    for heading in ["Type", "Max", "Min", "Build", "Bake", "Fill", "Use"] {
+        let left = h.get_by_label(heading).rect().left();
+        for ty in ["All types", "Complex material"] {
+            let name = format!("{ty} {}", heading.to_lowercase());
+            let rect = h.get_by_label(&name).rect();
+            assert!(
+                (rect.left() - left).abs() < 1.,
+                "{name}: {rect:?} vs {left}"
+            );
+            assert!(!text_in(&h, rect).galley.elided, "{name}");
+        }
+    }
+    let right = h.get_by_label("Note").rect().right();
+    for name in [
+        "Remove All types",
+        "Remove Complex material",
+        "Compression (off)",
+    ] {
+        let x = h.get_by_label(name).rect().right();
+        assert!((x - right).abs() <= 1., "{name}: {x} vs {right}");
+    }
+    click(&mut h, "Skin");
+    for (name, alpha) in [("Colour bake", 115), ("RMAOS bake", 255)] {
+        assert_eq!(
+            text_in(&h, h.get_by_label(name).rect()).fallback_color.a(),
+            alpha,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn bake_disappears_with_both_switches_off() {
+    let trial = Trial::new();
+    let mut h = rules(trial.ready());
+    h.state_mut().config.settings.pbr = false;
+    h.run();
+    h.get_by_label("All types bake");
+    h.state_mut().config.settings.complex = false;
+    h.run();
+    assert!(h.query_by_label_contains("Bake").is_none());
+    assert!(h.query_by_label("All types bake").is_none());
+    h.get_by_label("All types fill");
+}
+
+#[test]
+fn types_are_offered_once_and_one_line_stays() {
+    let trial = Trial::new();
+    let mut h = rules(trial.ready());
+    click(&mut h, "+ Add type");
+    click(&mut h, "Colour type");
+    let list = h.get_by_role(Role::ListBox);
+    assert!(list.query_by_label("All types").is_none());
+    list.get_by_label("Normal maps").click();
+    h.run();
+    click(&mut h, "All types type");
+    let list = h.get_by_role(Role::ListBox);
+    assert!(list.query_by_label("Normal maps").is_none());
+    list.get_by_label("Colour").click();
+    h.run();
+    click(&mut h, "Remove Colour");
+    click(&mut h, "Remove Normal maps");
+    let lines = &h.state().config.settings.rules[0].lines;
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].ty, Some(Type::Normal));
+}
+
+#[test]
+fn a_line_turned_into_colour_drops_only_a_size_relative_to_colour() {
+    for (max, kept) in [
+        (Max::HalfOfColour, None),
+        (Max::Side(128), Some(Max::Side(128))),
+    ] {
+        let trial = Trial::new();
+        let mut app = trial.ready();
+        app.config.settings.rules[0].lines[0].max = Some(max);
+        let mut h = rules(app);
+        click(&mut h, "All types type");
+        let list = h.get_by_role(Role::ListBox);
+        list.get_by_label("Colour").click();
+        h.run();
+        let line = &h.state().config.settings.rules[0].lines[0];
+        assert_eq!((line.ty, line.max), (Some(Type::Colour), kept));
+    }
+}
+
+#[test]
+fn a_broken_path_is_marked() {
+    let trial = Trial::new();
+    let mut h = rules(trial.ready());
+    for (path, reason) in [
+        ("", "Enter a path.".to_owned()),
+        ("[", mipprs::rules::check_path("[", "textures").unwrap_err()),
+        ("**", "Soft colour only, 1024 is plenty.".to_owned()),
+    ] {
+        edit(&mut h, "Applies to", path);
+        let button = h.get_by_role_and_label(Role::Button, "Face tints");
+        let rect = button.rect();
+        button.hover();
+        h.run_steps(6);
+        h.get_by_label(&reason);
+        let color = text_in(&h, rect).galley.job.sections[0].format.color;
+        let amber = color == egui::Color32::from_rgb(230, 160, 30);
+        assert_eq!(amber, path != "**", "{path}");
+    }
+}
+
+#[test]
+fn restore_built_in_keeps_own_rules() {
+    let trial = Trial::new();
+    let mut h = rules(trial.ready());
+    click(&mut h, "Remove rule");
+    click(&mut h, "+ New rule");
+    edit(&mut h, "Applies to", "landscape/**");
+    let own = h.state().config.settings.rules[0].clone();
+    assert_eq!(own.matches, Match::TexturePath("landscape/**".into()));
+    click(&mut h, "Restore built-in rules");
+    let rules = &h.state().config.settings.rules;
+    assert_eq!(rules[0], own);
+    assert_eq!(rules[1..], built_in_rules());
+}
+
+#[test]
+fn missing_parts_have_no_columns() {
+    let trial = Trial::new();
+    let h = rules(trial.app(Available {
+        compress: false,
+        bake: false,
+        fill: false,
+    }));
+    h.get_by_label_contains("Exceptions for sizes and mips.");
+    for word in [
+        "compression",
+        "Compression",
+        "Bake",
+        "Fill",
+        "Use",
+        "All types bake",
+        "All types fill",
+        "All types use",
+    ] {
+        assert!(h.query_by_label_contains(word).is_none(), "{word}");
+    }
+    h.get_by_label("All types build");
+}
+
+#[test]
+fn rules_work_from_the_keyboard() {
+    let trial = Trial::new();
+    let mut h = rules(trial.ready());
+    check_names(&h);
+    tab_to(&mut h, "+ New rule");
+    press(&mut h, Key::Space);
+    tab_to(&mut h, "Display name");
+    h.get_by_label("Display name").type_text("My rule");
+    h.run();
+    tab_to(&mut h, "Move down");
+    press(&mut h, Key::Enter);
+    assert_eq!(h.state().selected, 1);
+    assert_eq!(h.state().config.settings.rules[1].name, "My rule");
+    tab_to(&mut h, "Remove rule");
+    press(&mut h, Key::Space);
+    assert_eq!(h.state().config.settings.rules, built_in_rules());
+}
+
+#[test]
+#[ignore = "Set MIPPRS_PICTURES to the folder for the window pictures"]
 fn main_pictures() {
     let dir = PathBuf::from(std::env::var_os("MIPPRS_PICTURES").unwrap());
     let trial = Trial::new();
@@ -510,4 +925,30 @@ fn main_pictures() {
         assert_eq!(image.dimensions(), (760, 720));
         image.save(dir.join(file)).unwrap();
     }
+    let mut h = builder().wgpu().build_ui_state(
+        |ui, app| {
+            ui.painter()
+                .rect_filled(ui.ctx().content_rect(), 0., ui.visuals().panel_fill);
+            app.rules_ui(ui);
+        },
+        trial.ready(),
+    );
+    h.run();
+    h.render()
+        .unwrap()
+        .save(dir.join("rules-face.png"))
+        .unwrap();
+    h.state_mut().config.settings.apply(Preset::Balanced);
+    click(&mut h, "+ New rule");
+    choose(&mut h, "Match by", "Single texture");
+    edit(&mut h, "Applies to", "textures/landscape/rock.dds");
+    click(&mut h, "+ New rule");
+    edit(&mut h, "Applies to", "[");
+    click(&mut h, "Skin");
+    h.remove_cursor();
+    h.run();
+    h.render()
+        .unwrap()
+        .save(dir.join("rules-skin.png"))
+        .unwrap();
 }
