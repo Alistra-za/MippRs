@@ -726,3 +726,48 @@ fn the_primary_type_is_the_slots_not_the_enums() {
     assert!(e.compress);
     assert_eq!(e.skips, [Skip::SeveralTypes]);
 }
+
+#[test]
+fn unread_colours_have_no_size_and_switches_still_apply() {
+    let s = Settings {
+        resize: true,
+        pbr: false,
+        complex: false,
+        ..Settings::default()
+    };
+    let mut colour = texture(Colour, 4096);
+    colour.levels.clear();
+    let mut map = texture(Rmaos, 4096);
+    map.colours.push(colour.path.clone());
+    let edits = plan(&s, &[map, colour.clone()]).unwrap();
+    assert_eq!(edits[0].to, None);
+    assert_eq!(edits[1].skips, [Skip::Unread]);
+    assert!(!edits[1].changes());
+    assert_eq!(Skip::Unread.text(), "it could not be read");
+    colour.types.insert(Complex);
+    assert_eq!(edit(&s, &colour).skips, [Skip::ComplexOff]);
+    colour.pbr = true;
+    assert_eq!(edit(&s, &colour).skips, [Skip::PbrOff]);
+    colour.named = false;
+    assert_eq!(edit(&s, &colour).skips, [Skip::NotNamed]);
+}
+
+#[test]
+fn conflicting_uses_of_one_type_allow_only_stored_sizes() {
+    let mut s = Settings {
+        resize: true,
+        ..Settings::default()
+    };
+    s.sizes.get_mut(&Normal).unwrap().max = HalfOwn;
+    let mut f = texture(Normal, 4096);
+    assert!(edit(&s, &f).mips.is_some());
+    f.one_way = false;
+    let e = edit(&s, &f);
+    assert!(!e.changes());
+    assert_eq!(e.skips, [Skip::SeveralTypes, Skip::NoStoredMip]);
+    f.levels.push((2048, 2048));
+    let e = edit(&s, &f);
+    assert_eq!(e.to, Some((2048, 2048)));
+    assert_eq!(e.mips, None);
+    assert_eq!(e.skips, [Skip::SeveralTypes]);
+}

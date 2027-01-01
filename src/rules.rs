@@ -1,6 +1,7 @@
 use crate::settings::{Kind, Line, Match, Max, MipMode, Rule, RuleMips, Settings, Type};
 use globset::{Glob, GlobBuilder, GlobMatcher};
 use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AlphaUse {
@@ -17,7 +18,8 @@ pub struct Fact {
     pub named: bool,
     pub pbr: bool,
     pub kinds: BTreeSet<Kind>,
-    pub meshes: Vec<String>,
+    pub meshes: Vec<Arc<str>>,
+    pub one_way: bool,
     pub alpha: AlphaUse,
     pub levels: Vec<(u32, u32)>,
     pub block: bool,
@@ -33,6 +35,15 @@ pub struct Fact {
 impl Default for Fact {
     fn default() -> Self {
         Self {
+            levels: vec![(4, 4)],
+            ..Self::unread()
+        }
+    }
+}
+
+impl Fact {
+    pub(crate) fn unread() -> Self {
+        Self {
             path: String::new(),
             primary: None,
             types: BTreeSet::new(),
@@ -40,8 +51,9 @@ impl Default for Fact {
             pbr: false,
             kinds: BTreeSet::new(),
             meshes: Vec::new(),
+            one_way: true,
             alpha: AlphaUse::Data,
-            levels: vec![(4, 4)],
+            levels: Vec::new(),
             block: false,
             cube: false,
             complex_grass: false,
@@ -133,7 +145,9 @@ impl<'a> Matcher<'a> {
             let fits = match pattern {
                 Pattern::Texture(path) => path == &fact.path,
                 Pattern::TexturePath(glob) => glob.is_match(&fact.path),
-                Pattern::MeshPath(glob) => fact.meshes.iter().any(|mesh| glob.is_match(mesh)),
+                Pattern::MeshPath(glob) => {
+                    fact.meshes.iter().any(|mesh| glob.is_match(mesh.as_ref()))
+                }
                 Pattern::Kind(kind) => fact.kinds.contains(kind),
             };
             if !fits {
@@ -163,6 +177,7 @@ pub enum Skip {
     NotNamed,
     PbrOff,
     ComplexOff,
+    Unread,
     Unclear,
     SeveralTypes,
     Cube,
@@ -180,6 +195,7 @@ impl Skip {
             Self::NotNamed => "no mesh, plugin or settings file names it",
             Self::PbrOff => "True PBR textures are switched off",
             Self::ComplexOff => "complex material is switched off",
+            Self::Unread => "it could not be read",
             Self::Unclear => "its use is unclear, so its mips were left alone",
             Self::SeveralTypes => "it is used in several ways, so its mips were left alone",
             Self::Cube => "new mips for cubemaps are not possible yet",
@@ -254,7 +270,7 @@ fn mips(s: &Settings, fact: &Fact, line: &Line) -> Result<Option<Mips>, Skip> {
         return Ok(None);
     }
     let ty = fact.primary.ok_or(Skip::Unclear)?;
-    if fact.types.len() > 1 {
+    if !fact.one_way || fact.types.len() > 1 {
         return Err(Skip::SeveralTypes);
     }
     if fact.cube {
@@ -287,6 +303,8 @@ fn plan_one(
         edit.skips.push(Skip::PbrOff);
     } else if !s.complex && fact.types.contains(&Type::Complex) {
         edit.skips.push(Skip::ComplexOff);
+    } else if fact.levels.is_empty() {
+        edit.skips.push(Skip::Unread);
     }
     if !edit.skips.is_empty() {
         return edit;
@@ -366,7 +384,7 @@ pub fn plan(settings: &Settings, facts: &[Fact]) -> Result<Vec<Edit>, BadRule> {
                 None
             };
             *edit = plan_one(settings, &matcher, fact, is_colour, colour);
-            if is_colour {
+            if is_colour && !fact.levels.is_empty() {
                 colours.insert(fact.path.as_str(), long(edit.to.unwrap_or(fact.levels[0])));
             }
         }
