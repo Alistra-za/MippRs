@@ -6,6 +6,7 @@ pub mod config;
 pub mod facts;
 pub mod files;
 pub mod mods;
+pub mod output;
 pub mod rules;
 pub mod settings;
 pub mod window;
