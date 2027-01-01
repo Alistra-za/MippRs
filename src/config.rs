@@ -106,6 +106,7 @@ const MAXES: &[(Max, &str)] = &[
     (Max::QuarterOwn, "quarter"),
     (Max::SameAsColour, "colour"),
     (Max::HalfOfColour, "half-colour"),
+    (Max::QuarterOfColour, "quarter-colour"),
 ];
 
 fn error(text: &str, span: Option<Range<usize>>, message: impl Into<String>) -> ConfigError {
@@ -279,8 +280,7 @@ fn read_sizes(text: &str, table: &dyn TableLike, s: &mut Settings) -> Result<(),
             match f.key {
                 "max" => {
                     sizes.max = f.max()?;
-                    if ty.is_colour() && matches!(sizes.max, Max::SameAsColour | Max::HalfOfColour)
-                    {
+                    if ty.is_colour() && sizes.max.follows_colour() {
                         return Err(f.invalid("cannot depend on colour for a colour texture."));
                     }
                 }
@@ -572,7 +572,7 @@ fn write_settings(doc: &mut DocumentMut, s: &Settings, first: bool) {
             .unwrap()
             .decor_mut()
             .set_prefix(
-                "# max: a size, \"none\", \"half\", \"quarter\", \"colour\" or \"half-colour\"\n",
+                "# max: a size, \"none\", \"half\", \"quarter\", \"colour\", \"half-colour\" or \"quarter-colour\"\n",
             );
         for (section, key, comment) in [
             ("mipmaps", "mode", " # add or rebuild"),

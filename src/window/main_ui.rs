@@ -271,7 +271,7 @@ fn preset(ui: &mut Ui, s: &mut Settings, compress: bool) {
 
 pub(super) const MINS: [u32; 6] = [4096, 2048, 1024, 512, 256, 128];
 
-const MAXES: [Max; 11] = [
+const MAXES: [Max; 12] = [
     Max::NoLimit,
     Max::Side(8192),
     Max::Side(4096),
@@ -283,12 +283,13 @@ const MAXES: [Max; 11] = [
     Max::QuarterOwn,
     Max::SameAsColour,
     Max::HalfOfColour,
+    Max::QuarterOfColour,
 ];
 
 pub(super) fn maxes(ty: Option<Type>) -> impl Iterator<Item = Max> {
-    MAXES.into_iter().filter(move |m| {
-        !ty.is_some_and(Type::is_colour) || !matches!(m, Max::SameAsColour | Max::HalfOfColour)
-    })
+    MAXES
+        .into_iter()
+        .filter(move |m| !ty.is_some_and(Type::is_colour) || !m.follows_colour())
 }
 
 pub(super) fn max_text(max: &Max) -> String {
@@ -299,6 +300,7 @@ pub(super) fn max_text(max: &Max) -> String {
         Max::QuarterOwn => "Quarter of own size",
         Max::SameAsColour => "Same as colour",
         Max::HalfOfColour => "Half of colour",
+        Max::QuarterOfColour => "Quarter of colour",
     }
     .into()
 }

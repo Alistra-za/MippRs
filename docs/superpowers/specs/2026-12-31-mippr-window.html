@@ -50,7 +50,7 @@
 <script>
 (function(){
 var $=function(i){return document.getElementById(i)},T=['Colour','Normal maps','Shine and glow','Parallax','Cubemaps'],P=['PBR colour','PBR normal','RMAOS','Feature 1','Feature 2'];
-var MX=['No limit','8192','4096','2048','1024','512','256','Half its own size','Quarter of own size','Same as colour','Half of colour'],MN=['4096','2048','1024','512','256','128'];
+var MX=['No limit','8192','4096','2048','1024','512','256','Half its own size','Quarter of own size','Same as colour','Half of colour','Quarter of colour'],MN=['4096','2048','1024','512','256','128'];
 function sel(o,v,lab,f){var s=document.createElement('select');s.setAttribute('aria-label',lab);o.forEach(function(x){var e=document.createElement('option');e.textContent=x;s.appendChild(e)});s.value=v;if(f)s.onchange=function(){f(s.value)};return s}
 function rows(h,n,v){n.forEach(function(t,i){var s=document.createElement('span');s.textContent=t;h.appendChild(s);h.appendChild(sel(MX,v[i],t+' max'));h.appendChild(sel(MN,v[i]==='512'?'128':'256',t+' min'))})}
 rows($('std'),T,['2048','2048','1024','1024','512']);rows($('cb'),['Complex material'],['1024']);rows($('pb'),P,['2048','2048','Half of colour','Half of colour','Half of colour']);

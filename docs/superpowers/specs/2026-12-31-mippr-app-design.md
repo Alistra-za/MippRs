@@ -104,7 +104,7 @@ Order: make mips, then resize, then compress. Each part has its own switch. Kept
 - Cubemaps get no new mips until Tessalith can make them; they are listed.
 
 **Resize.** Max and min per type.
-- *Max* limits the long side: No limit, 8192 to 256, half or quarter of its own size, same as or half of the colour texture of its set (after that one's resize; the largest if there are several). No colour found: the size stays.
+- *Max* limits the long side: No limit, 8192 to 256, half or quarter of its own size, same as, half or a quarter of the colour texture of its set (after that one's resize; the largest if there are several). No colour found: the size stays.
 - *Min* protects the short side: a level is dropped only while the new short side stays at or above it. 4096x256 with min 256 stays as it is.
 - Sizes only go down, by whole mip levels, and block formats keep sides that are multiples of 4.
 - With mipmaps off, only sizes the file holds are used; others are listed. With mipmaps on, missing levels are made first, so such a file can shrink too.

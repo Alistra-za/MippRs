@@ -364,7 +364,7 @@ impl Columns {
                 // A colour cannot follow the colour; the planner would take the default.
                 if line.ty != current
                     && line.ty.is_some_and(Type::is_colour)
-                    && matches!(line.max, Some(Max::SameAsColour | Max::HalfOfColour))
+                    && line.max.is_some_and(Max::follows_colour)
                 {
                     line.max = None;
                 }

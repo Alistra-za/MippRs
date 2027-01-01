@@ -212,6 +212,7 @@ fn a_greyed_size_can_still_be_changed() {
     value(&h, "Colour min", "64");
     click(&mut h, "Colour max");
     assert!(h.query_by_label("Half of colour").is_none());
+    assert!(h.query_by_label("Quarter of colour").is_none());
     click(&mut h, "Quarter of own size");
     assert_eq!(
         h.state().config.settings.sizes[&Type::Colour].max,
@@ -808,6 +809,7 @@ fn types_are_offered_once_and_one_line_stays() {
 fn a_line_turned_into_colour_drops_only_a_size_relative_to_colour() {
     for (max, kept) in [
         (Max::HalfOfColour, None),
+        (Max::QuarterOfColour, None),
         (Max::Side(128), Some(Max::Side(128))),
     ] {
         let trial = Trial::new();
