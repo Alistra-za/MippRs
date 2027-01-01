@@ -1,6 +1,6 @@
 # DDS mip editing
 
-MippRs only re-exports the API. The mip code and tests live in Tessalith at `30f886a48`.
+MippRs re-exports the mip editing API. The mip code and tests live in Tessalith at `fdecb5a11`.
 Change `texcore::mip_edit` and `engine::mip_edit` there.
 
 ## Choosing an edit
@@ -11,10 +11,13 @@ Use `read_dds_header` to get a `DdsFile` for previews.
 - `resize(bytes, max_side)` drops the largest mips until both sides fit.
   `levels_to_drop` counts them. The file must already contain a suitable level.
   Resize also handles cube maps. Both sides of a new block-compressed top mip must be multiples of four.
-- `add(bytes, content)` keeps every level and builds from the smallest one down to 1×1.
+- `add(bytes, content, options)` keeps every level and builds from the smallest one down to 1×1.
   `levels_to_add` counts the missing levels.
-- `replace(bytes, content)` keeps only level 0 and rebuilds the rest down to 1×1.
+- `replace(bytes, content, options)` keeps only level 0 and rebuilds the rest down to 1×1.
   It works even on a full chain.
+
+Use `engine::mip_edit::Options::new(settings.quality.effort())` for the selected encoding quality.
+The examples use `Options::new(Effort::Max)` to keep results comparable. Resize encodes nothing.
 
 `Refused::NothingToDo` means the texture already fits, the chain is full for `add`, or the input is 1×1 for `replace`.
 

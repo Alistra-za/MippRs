@@ -3,6 +3,14 @@ use std::fs;
 use mipprs::config::{Config, ConfigError};
 use mipprs::settings::*;
 
+fn assert_fast_encoding(text: &str) {
+    let encoding = text
+        .find("[encoding]\nquality = \"fast\" # fast, default or max")
+        .unwrap();
+    assert!(text.find("[mipmaps]").unwrap() < encoding);
+    assert!(encoding < text.find("[compress]").unwrap());
+}
+
 #[test]
 fn no_file_gives_defaults_and_first_save_round_trips() {
     let dir = tempfile::tempdir().unwrap();
@@ -25,10 +33,75 @@ fn no_file_gives_defaults_and_first_save_round_trips() {
     ] {
         assert!(text.contains(part), "{part} missing from {text}");
     }
+    assert_fast_encoding(&text);
     assert_eq!(text.matches("[[rule]]").count(), 5);
     assert_eq!(Config::load(&path).unwrap().settings, Settings::default());
     config.save().unwrap();
     assert_eq!(fs::read_to_string(path).unwrap(), text);
+}
+
+#[test]
+fn a_stage_1_file_keeps_its_preset() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mippr.toml");
+    for (text, preset, quality) in [
+        (
+            "preset = 'make-mipmaps'",
+            Preset::MakeMipmaps,
+            Quality::Fast,
+        ),
+        (
+            "preset = 'make-mipmaps-compress'\n[compress]\nenabled = true",
+            Preset::MipmapsCompress,
+            Quality::Default,
+        ),
+        (
+            "preset = 'balanced'\n[resize]\nenabled = true\n[mipmaps]\nenabled = false",
+            Preset::Balanced,
+            Quality::Default,
+        ),
+        ("preset = 'custom'", Preset::Custom, Quality::Default),
+    ] {
+        fs::write(&path, text).unwrap();
+        let s = Config::load(&path).unwrap().settings;
+        assert_eq!((s.preset, s.quality), (preset, quality));
+    }
+}
+
+#[test]
+fn a_stage_1_file_keeps_fast_when_the_preset_becomes_custom() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mippr.toml");
+    fs::write(
+        &path,
+        "preset = 'make-mipmaps'\n[mipmaps]\nmode = 'add'\n[compress]\nenabled = false\n",
+    )
+    .unwrap();
+    let mut config = Config::load(&path).unwrap();
+    config.settings.apply(Preset::Custom);
+    config.save().unwrap();
+    assert_fast_encoding(&fs::read_to_string(&path).unwrap());
+    assert_eq!(Config::load(&path).unwrap().settings.quality, Quality::Fast);
+}
+
+#[test]
+fn an_explicit_quality_overrides_the_preset_and_survives_a_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mippr.toml");
+    fs::write(
+        &path,
+        "preset = 'make-mipmaps'\n[encoding]\nquality = 'max' # mine\n",
+    )
+    .unwrap();
+    let mut config = Config::load(&path).unwrap();
+    assert_eq!(config.settings.quality, Quality::Max);
+    assert_eq!(config.settings.preset, Preset::Custom);
+    config.settings.quality = Quality::Fast;
+    config.save().unwrap();
+    assert!(fs::read_to_string(&path)
+        .unwrap()
+        .contains("quality = \"fast\" # mine"));
+    assert_eq!(Config::load(&path).unwrap().settings, config.settings);
 }
 
 fn rule(matches: Match) -> Rule {
@@ -58,6 +131,7 @@ fn every_value_round_trips() {
         sizes: Default::default(),
         mips: false,
         mip_mode: MipMode::Rebuild,
+        quality: Quality::Max,
         bake: false,
         fill: false,
         compress: true,
@@ -394,6 +468,7 @@ fn errors_name_the_line() {
             "colour",
         ),
         ("[mipmaps]\nmode = 'leave'", 2, "mode"),
+        ("[encoding]\nquality = \"best\"", 2, "best"),
         ("# preset\npreset = 'fast'", 2, "preset"),
         ("# none\n[[rule]]\nname = 'A'", 2, "match"),
         ("rule = [\n {name='A'}]", 2, "match"),

@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use eframe::egui::{self, vec2, Button, Color32, Response, RichText, Ui};
 
 use super::{AfterSave, App, Available, Status};
-use crate::settings::{Max, MipMode, Preset, Settings, Type};
+use crate::settings::{Max, MipMode, Preset, Quality, Settings, Type};
 
 impl App {
     pub fn main_ui(&mut self, ui: &mut Ui) {
@@ -412,6 +412,21 @@ fn switches(ui: &mut Ui, s: &mut Settings, available: Available) {
                     .on_hover_text("Keep existing levels and add the missing ones.");
                 ui.radio_value(&mut s.mip_mode, MipMode::Rebuild, "Rebuild all")
                     .on_hover_text("Make all the smaller levels again from the largest one.");
+                ui.horizontal(|ui| {
+                    let label = ui.label("Encoding quality");
+                    combo(
+                        ui,
+                        "Encoding quality",
+                        ui.available_width(),
+                        &mut s.quality,
+                        [Quality::Fast, Quality::Default, Quality::Max],
+                        |q| format!("{q:?}"),
+                    )
+                    .labelled_by(label.id)
+                    .on_hover_text(
+                        "Fast is enough for most textures. Max takes about four times as long.",
+                    );
+                });
                 if available.bake && s.bakes_shown() {
                     ui.checkbox(&mut s.bake, "Bake normals into roughness")
                         .on_hover_text(

@@ -14,7 +14,9 @@ use egui_kittest::{
 };
 use mipprs::config::Config;
 use mipprs::mods;
-use mipprs::settings::{built_in_rules, Kind, Line, Match, Max, Preset, RuleMips, Settings, Type};
+use mipprs::settings::{
+    built_in_rules, Kind, Line, Match, Max, Preset, Quality, RuleMips, Settings, Type,
+};
 use mipprs::window::{look, App, Available, Runner, Screen, Status};
 
 const ALL: Available = Available {
@@ -191,6 +193,35 @@ fn choosing_a_preset_sets_the_switches() {
 }
 
 #[test]
+fn encoding_quality_by_mouse() {
+    let trial = Trial::new();
+    let mut h = trial.window();
+    value(&h, "Encoding quality", "Fast");
+    choose(&mut h, "Preset", COMPRESS);
+    value(&h, "Encoding quality", "Default");
+    choose(&mut h, "Preset", "Resize: Balanced");
+    let rect = h.get_by_label("Encoding quality").rect();
+    assert_eq!(text_in(&h, rect).fallback_color.a(), 115);
+    choose(&mut h, "Encoding quality", "Max");
+    assert_eq!(h.state().config.settings.quality, Quality::Max);
+    value(&h, "Preset", "Resize: Balanced");
+}
+
+#[test]
+fn encoding_quality_by_keyboard() {
+    let trial = Trial::new();
+    let mut h = trial.window();
+    tab_to(&mut h, "Encoding quality");
+    press(&mut h, Key::Space);
+    press(&mut h, Key::ArrowDown);
+    press(&mut h, Key::ArrowDown);
+    press(&mut h, Key::Enter);
+    assert_eq!(h.state().config.settings.quality, Quality::Max);
+    value(&h, "Encoding quality", "Max");
+    value(&h, "Preset", "Custom");
+}
+
+#[test]
 fn an_edit_turns_the_preset_to_custom() {
     let trial = Trial::new();
     let mut h = trial.window();
@@ -341,6 +372,7 @@ fn running_disables_all_but_cancel() {
         PBR,
         "Make mipmaps",
         "Rebuild all",
+        "Encoding quality",
         "Edit rules (5)",
         "Restore defaults",
         "mippr.toml",

@@ -1,5 +1,6 @@
 mod common;
 use common::content;
+use engine::{config::Effort, mip_edit::Options};
 use mipprs::{read_dds_header, resize, Refused};
 use std::{
     collections::BTreeMap,
@@ -9,6 +10,8 @@ use std::{
     time::{Duration, Instant},
 };
 use texcore::dds::{full_chain_len, DdsPixelFormat, DDPF_FOURCC};
+
+const OPTIONS: Options<'static> = Options::new(Effort::Max);
 
 #[derive(Clone, Copy)]
 enum Edit {
@@ -198,7 +201,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 } else {
                     mipprs::replace
                 };
-                check(name, build(bytes, kind), edit);
+                check(name, build(bytes, kind, OPTIONS), edit);
             }
         },
     )?;
@@ -304,10 +307,10 @@ mod tests {
     fn verifies_single_level_and_full_chain() {
         let mut b = dds_bytes(&R8, &[vec![0; 4]]).unwrap();
         b[144] = 0x82; // R8 has no alpha, so the premultiplied mark is ignored.
-        let full = add(&b, Content::Linear).unwrap();
+        let full = add(&b, Content::Linear, OPTIONS).unwrap();
         assert_eq!(verify(&b, &full, Edit::Add), Ok("add verified"));
         for input in [&b, &full] {
-            let out = replace(input, Content::Linear).unwrap();
+            let out = replace(input, Content::Linear, OPTIONS).unwrap();
             assert_eq!(verify(input, &out, Edit::Replace), Ok("replace verified"));
         }
         let pixel = resize(&full, 1).unwrap();
@@ -326,12 +329,12 @@ mod tests {
             ..R8
         };
         let mut b = dds_bytes(&desc, &[vec![0; 64], vec![0; 16]]).unwrap();
-        let mut full = add(&b, Content::Linear).unwrap();
+        let mut full = add(&b, Content::Linear, OPTIONS).unwrap();
         b[144] = 0x82; // Alpha mode 2 with an unrelated high bit set.
         full[144] = b[144];
         for build in [add, replace] {
             assert!(matches!(
-                build(&b, Content::Linear),
+                build(&b, Content::Linear, OPTIONS),
                 Err(Refused::Premultiplied("DX10"))
             ));
         }
@@ -351,7 +354,7 @@ mod tests {
         };
         let mut b = dds_bytes(&desc, &[vec![255, 0, 0, 0, 0, 255, 0, 200]]).unwrap();
         b[128] = 28; // DXGI R8G8B8A8_UNORM. The writer defaults to BGRA.
-        let out = add(&b, Content::Colour(Alpha::Data)).unwrap();
+        let out = add(&b, Content::Colour(Alpha::Data), OPTIONS).unwrap();
         // Half intensity in linear light is 188 in sRGB. Alpha is the plain mean.
         assert_eq!(&out[b.len()..], &[188, 188, 0, 100]);
     }
@@ -367,8 +370,8 @@ mod tests {
         };
         let mut b = dds_bytes(&desc, &[vec![0x77; 64], vec![0x33; 16]]).unwrap();
         b[84..88].copy_from_slice(b"DXT3");
-        let mut added = add(&b, Content::Linear).unwrap();
-        let replaced = replace(&b, Content::Linear).unwrap();
+        let mut added = add(&b, Content::Linear, OPTIONS).unwrap();
+        let replaced = replace(&b, Content::Linear, OPTIONS).unwrap();
         assert_eq!(verify(&added, &added, Edit::Add), Err("no levels to build"));
         for tag in [b'2', b'4'] {
             b[87] = tag;
@@ -391,7 +394,7 @@ mod tests {
         b[87] = b'2';
         for build in [add, replace] {
             assert!(matches!(
-                build(&b, Content::Linear),
+                build(&b, Content::Linear, OPTIONS),
                 Err(Refused::Premultiplied("DXT2"))
             ));
         }

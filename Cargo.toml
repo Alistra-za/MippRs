@@ -8,16 +8,19 @@ rust-version = "1.100"
 description = "Resize DDS textures and add or replace mips with Tessalith"
 
 [dependencies]
-texcore = { git = "https://github.com/Alistra-za/Tessalith", rev = "30f886a48" }
-engine = { git = "https://github.com/Alistra-za/Tessalith", rev = "30f886a48" }
+texcore = { git = "https://github.com/Alistra-za/Tessalith", rev = "fdecb5a11ae95d828b3cf9e5f9802c1e77abbd08" }
+engine = { git = "https://github.com/Alistra-za/Tessalith", rev = "fdecb5a11ae95d828b3cf9e5f9802c1e77abbd08" }
 
-modscan = { git = "https://github.com/Alistra-za/Tessalith", rev = "30f886a48" }
+vfs = { git = "https://github.com/Alistra-za/Tessalith", rev = "fdecb5a11ae95d828b3cf9e5f9802c1e77abbd08" }
+modscan = { git = "https://github.com/Alistra-za/Tessalith", rev = "fdecb5a11ae95d828b3cf9e5f9802c1e77abbd08" }
 eframe = { version = "=0.37.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "system_fonts", "wgpu"] }
 globset = "0.4"
 rfd = "=0.17.2"
 serde = { version = "1", features = ["derive"] }
 toml_edit = { version = "0.25", features = ["serde"] }
 thiserror = "2"
+serde_json = "1"
+rayon = "1"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }

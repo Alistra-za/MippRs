@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use engine::config::Effort;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Type {
     Colour,
@@ -147,6 +149,23 @@ pub enum MipMode {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Quality {
+    Fast,
+    Default,
+    Max,
+}
+
+impl Quality {
+    pub fn effort(self) -> Effort {
+        match self {
+            Self::Fast => Effort::Fast,
+            Self::Default => Effort::Default,
+            Self::Max => Effort::Max,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum RuleMips {
     Leave,
     Add,
@@ -161,6 +180,16 @@ pub enum Preset {
     Balanced,
     Performance,
     Custom,
+}
+
+impl Preset {
+    pub(crate) fn quality(self) -> Option<Quality> {
+        match self {
+            Self::MakeMipmaps => Some(Quality::Fast),
+            Self::MipmapsCompress => Some(Quality::Default),
+            Self::Quality | Self::Balanced | Self::Performance | Self::Custom => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -251,6 +280,7 @@ pub struct Settings {
     pub sizes: BTreeMap<Type, Sizes>,
     pub mips: bool,
     pub mip_mode: MipMode,
+    pub quality: Quality,
     pub bake: bool,
     pub fill: bool,
     pub compress: bool,
@@ -295,6 +325,7 @@ impl Default for Settings {
             sizes: preset_sizes(Preset::Balanced),
             mips: true,
             mip_mode: MipMode::Add,
+            quality: Quality::Fast,
             bake: true,
             fill: true,
             compress: false,
@@ -313,6 +344,9 @@ impl Default for Settings {
 impl Settings {
     pub fn apply(&mut self, p: Preset) {
         self.preset = p;
+        if let Some(quality) = p.quality() {
+            self.quality = quality;
+        }
         match p {
             Preset::Custom => {}
             Preset::MakeMipmaps | Preset::MipmapsCompress => {
@@ -337,6 +371,7 @@ impl Settings {
             || self.sizes != before.sizes
             || self.mips != before.mips
             || self.mip_mode != before.mip_mode
+            || (self.quality != before.quality && self.preset.quality().is_some())
             || self.bake != before.bake
             || self.fill != before.fill
             || self.compress != before.compress

@@ -1,12 +1,13 @@
 use mipprs::settings::*;
 use Max::{HalfOfColour, QuarterOfColour, Side};
-use Preset::*;
+use Preset::{Balanced, Custom, MakeMipmaps, MipmapsCompress, Performance};
 use Type::*;
 
 #[test]
 fn presets_match_the_table() {
     let defaults = Settings::default();
     assert_eq!(defaults.preset, MakeMipmaps);
+    assert_eq!(defaults.quality, Quality::Fast);
     assert!(defaults.pbr && defaults.complex && defaults.bake && defaults.fill);
     assert!(defaults.mips && !defaults.resize && !defaults.compress);
     assert_eq!(defaults.mip_mode, MipMode::Add);
@@ -29,20 +30,22 @@ fn presets_match_the_table() {
         output: "out".into(),
         ..defaults.clone()
     };
-    for (preset, flags) in [
-        (MipmapsCompress, (true, true, false)),
-        (Quality, (false, false, true)),
-        (Balanced, (false, false, true)),
-        (Performance, (false, false, true)),
-        (MakeMipmaps, (true, false, false)),
+    for (preset, flags, quality) in [
+        (MipmapsCompress, (true, true, false), Quality::Default),
+        (Preset::Quality, (false, false, true), Quality::Max),
+        (Balanced, (false, false, true), Quality::Max),
+        (Performance, (false, false, true), Quality::Max),
+        (MakeMipmaps, (true, false, false), Quality::Fast),
     ] {
+        s.quality = Quality::Max;
         s.apply(preset);
         assert_eq!(s.preset, preset);
+        assert_eq!(s.quality, quality);
         assert_eq!((s.mips, s.compress, s.resize), flags);
         assert!(!s.pbr && !s.complex && !s.bakes_shown());
         assert_eq!(s.output.to_str(), Some("out"));
         let (colour, detail, cube, pbr) = match preset {
-            Quality => (4096, 2048, 1024, Side(2048)),
+            Preset::Quality => (4096, 2048, 1024, Side(2048)),
             Balanced => (2048, 1024, 512, HalfOfColour),
             Performance => (1024, 512, 256, HalfOfColour),
             _ => continue,
@@ -65,6 +68,7 @@ fn presets_match_the_table() {
     }
     s.resize = true;
     s.compress = true;
+    s.quality = Quality::Max;
     s.mip_mode = MipMode::Rebuild;
     let before = s.clone();
     s.apply(Custom);
@@ -75,6 +79,32 @@ fn presets_match_the_table() {
             ..before
         }
     );
+}
+
+#[test]
+fn quality_makes_only_mipmap_presets_custom() {
+    for preset in [
+        MakeMipmaps,
+        MipmapsCompress,
+        Preset::Quality,
+        Balanced,
+        Performance,
+    ] {
+        let mut s = Settings::default();
+        s.apply(preset);
+        let before = s.clone();
+        s.quality = Quality::Max;
+        s.edited(&before);
+        assert_eq!(s.preset, if before.mips { Custom } else { preset });
+    }
+}
+
+#[test]
+fn quality_selects_the_matching_effort() {
+    use engine::config::Effort;
+    assert_eq!(Quality::Fast.effort(), Effort::Fast);
+    assert_eq!(Quality::Default.effort(), Effort::Default);
+    assert_eq!(Quality::Max.effort(), Effort::Max);
 }
 
 #[test]
@@ -150,6 +180,7 @@ fn restore_defaults_keeps_folders_rules_and_technical_settings() {
     };
     let mut s = expected.clone();
     s.apply(Performance);
+    s.quality = Quality::Max;
     s.pbr = false;
     s.complex = false;
     s.mip_mode = MipMode::Rebuild;

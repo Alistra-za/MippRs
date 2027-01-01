@@ -3,6 +3,8 @@
 #![forbid(unsafe_code)]
 
 pub mod config;
+pub mod facts;
+pub mod files;
 pub mod mods;
 pub mod rules;
 pub mod settings;

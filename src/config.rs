@@ -100,6 +100,11 @@ const PRESETS: &[(Preset, &str)] = &[
     (Preset::Custom, "custom"),
 ];
 const MODES: &[(MipMode, &str)] = &[(MipMode::Add, "add"), (MipMode::Rebuild, "rebuild")];
+const QUALITIES: &[(Quality, &str)] = &[
+    (Quality::Fast, "fast"),
+    (Quality::Default, "default"),
+    (Quality::Max, "max"),
+];
 const MIPS: &[(RuleMips, &str)] = &[
     (RuleMips::Leave, "leave"),
     (RuleMips::Add, "add"),
@@ -237,6 +242,7 @@ fn rows(item: &Item) -> impl Iterator<Item = &Item> {
 fn parse(text: &str) -> Result<Settings, ConfigError> {
     let doc = document(text)?;
     let mut s = Settings::default();
+    let mut quality = None;
     let mut built_ins = std::mem::take(&mut s.rules);
     for field in fields(text, doc.as_table()) {
         match field.key {
@@ -246,7 +252,7 @@ fn parse(text: &str) -> Result<Settings, ConfigError> {
                     s.rules.push(read_rule(text, table, index, &mut built_ins)?);
                 }
             }
-            "mods" | "include" | "resize" | "mipmaps" | "compress" | "advanced" => {
+            "mods" | "include" | "resize" | "mipmaps" | "encoding" | "compress" | "advanced" => {
                 for f in fields(text, field.table()?) {
                     match (field.key, f.key) {
                         ("mods", "instance") => s.instance = f.string()?.into(),
@@ -260,6 +266,7 @@ fn parse(text: &str) -> Result<Settings, ConfigError> {
                         ("mipmaps", "mode") => s.mip_mode = f.choice(MODES)?,
                         ("mipmaps", "bake") => s.bake = f.boolean()?,
                         ("mipmaps", "fill") => s.fill = f.boolean()?,
+                        ("encoding", "quality") => quality = Some(f.choice(QUALITIES)?),
                         ("compress", "enabled") => s.compress = f.boolean()?,
                         ("advanced", "summary_first") => s.advanced.summary_first = f.boolean()?,
                         ("advanced", "complete_at") => {
@@ -280,6 +287,7 @@ fn parse(text: &str) -> Result<Settings, ConfigError> {
             _ => return Err(field.unknown()),
         }
     }
+    s.quality = quality.or(s.preset.quality()).unwrap_or(Quality::Default);
     let mut expected = s.clone();
     expected.apply(s.preset);
     s.edited(&expected);
@@ -553,6 +561,15 @@ fn write_settings(doc: &mut DocumentMut, s: &Settings, first: bool) {
     );
     set(mips, "bake", s.bake, first || s.bake != d.bake);
     set(mips, "fill", s.fill, first || s.fill != d.fill);
+    let add_quality = first || s.quality != s.preset.quality().unwrap_or(Quality::Default);
+    let mut quality = Value::from(id(s.quality, QUALITIES));
+    if add_quality && !root.contains_key("encoding") {
+        let mut encoding = Table::new();
+        encoding.set_position(root["mipmaps"].as_table().and_then(Table::position));
+        root.insert("encoding", Item::Table(encoding));
+        quality.decor_mut().set_suffix(" # fast, default or max");
+    }
+    set(section(root, "encoding"), "quality", quality, add_quality);
     let compress = section(root, "compress");
     set(
         compress,

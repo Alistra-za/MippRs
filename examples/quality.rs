@@ -1,5 +1,6 @@
 mod common;
 
+use engine::{config::Effort, mip_edit::Options};
 use mipprs::{add, levels_to_add, read_dds_header, Alpha, Content, DdsFile};
 use std::{
     collections::BTreeMap,
@@ -155,7 +156,7 @@ fn compare(
         Linear => runs.push(("linear", content)),
     }
     let baseline = if matches!(content, Colour(_)) {
-        let b = add(&prefix, Linear)?;
+        let b = add(&prefix, Linear, Options::new(Effort::Max))?;
         Some((read_dds_header(&b, b.len() as u64)?, b))
     } else {
         None
@@ -165,7 +166,7 @@ fn compare(
     let channels = if two { 2 } else { 3 };
     let rebuild_z = two && matches!(content, Normal);
     for (name, mode) in runs {
-        let out = add(&prefix, mode)?;
+        let out = add(&prefix, mode, Options::new(Effort::Max))?;
         let new = read_dds_header(&out, out.len() as u64)?;
         for i in keep..dds.levels.len() {
             let (w, h, _) = dds.levels[i];
