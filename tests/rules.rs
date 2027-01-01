@@ -1,0 +1,709 @@
+use mipprs::rules::*;
+use mipprs::settings::*;
+use Max::*;
+use Type::*;
+
+fn rule(matches: Match) -> Rule {
+    Rule {
+        source: None,
+        built_in: None,
+        name: String::new(),
+        note: String::new(),
+        matches,
+        lines: vec![Line::default()],
+    }
+}
+
+fn pot() -> Fact {
+    Fact {
+        path: "textures/clutter/pot.dds".into(),
+        meshes: vec![
+            "meshes/clutter/pot.nif".into(),
+            "meshes/armor/helm.nif".into(),
+        ],
+        kinds: [Kind::Clutter].into(),
+        ..Fact::default()
+    }
+}
+
+fn winner(rules: &[Rule], fact: &Fact) -> Option<usize> {
+    Matcher::new(rules)
+        .unwrap()
+        .line(fact, Colour)
+        .map(|(i, _)| i)
+}
+
+#[test]
+fn clean_path_takes_what_people_paste() {
+    let path = "textures/clutter/pot.dds";
+    for (input, expected, actual) in [
+        (r"D:\MO2\mods\Some Mod\Textures\Clutter\Pot.dds", path, path),
+        (r"Clutter\Pot.dds", path, path),
+        (path, path, path),
+        (" textures/mod/TEXTURES/clutter/pot.dds ", path, path),
+        (r"**\Clutter\**", "**/clutter/**", path),
+        ("*.dds", "textures/*.dds", "textures/a.dds"),
+        ("**.dds", "textures/**.dds", "textures/a.dds"),
+        (
+            "mytextures/a.dds",
+            "textures/mytextures/a.dds",
+            "textures/mytextures/a.dds",
+        ),
+    ] {
+        assert_eq!(clean_path(input, "textures"), expected);
+        let fact = Fact {
+            path: actual.into(),
+            ..pot()
+        };
+        assert_eq!(
+            winner(&[rule(Match::TexturePath(input.into()))], &fact),
+            Some(0),
+            "{input}"
+        );
+    }
+    let mesh = r"meshes\Armor\**";
+    assert_eq!(clean_path(mesh, "meshes"), "meshes/armor/**");
+    assert_eq!(
+        winner(&[rule(Match::MeshPath(mesh.into()))], &pot()),
+        Some(0)
+    );
+}
+
+#[test]
+fn single_beats_path_beats_kind_whatever_the_list_order() {
+    let kind = rule(Match::Kind(Kind::Clutter));
+    let path = rule(Match::TexturePath("**".into()));
+    let single = rule(Match::Texture(r"Clutter\Pot.dds".into()));
+    let mut rules = [kind, path, single];
+    assert_eq!(winner(&rules, &pot()), Some(2));
+    assert_eq!(winner(&rules[..2], &pot()), Some(1));
+    rules.reverse();
+    assert_eq!(winner(&rules, &pot()), Some(0));
+    assert_eq!(winner(&rules[1..], &pot()), Some(0));
+    assert_eq!(winner(&rules[2..], &pot()), Some(0));
+    let other = Fact {
+        path: "textures/clutter/pan.dds".into(),
+        ..pot()
+    };
+    assert_eq!(winner(&rules, &other), Some(1));
+    assert_eq!(winner(&[rule(Match::Texture("**".into()))], &pot()), None);
+}
+
+#[test]
+fn paths_of_both_sorts_go_by_list_order() {
+    let mut rules = [
+        rule(Match::TexturePath("sky/*".into())),
+        rule(Match::TexturePath("clutter/*".into())),
+        rule(Match::MeshPath("armor/**".into())),
+    ];
+    assert_eq!(winner(&rules, &pot()), Some(1));
+    rules.swap(1, 2);
+    assert_eq!(winner(&rules, &pot()), Some(1));
+    let mut fact = pot();
+    fact.meshes.clear();
+    assert_eq!(winner(&rules, &fact), Some(2));
+}
+
+#[test]
+fn a_star_stays_in_its_folder() {
+    let rules = [
+        rule(Match::TexturePath("textures/clutter/*".into())),
+        rule(Match::TexturePath("**".into())),
+    ];
+    let mut fact = pot();
+    fact.path = "textures/clutter/a.dds".into();
+    assert_eq!(winner(&rules, &fact), Some(0));
+    assert_eq!(winner(&rules[1..], &fact), Some(0));
+    fact.path = "textures/clutter/b/a.dds".into();
+    assert_eq!(winner(&rules, &fact), Some(1));
+}
+
+#[test]
+fn a_rule_without_the_type_is_passed_over() {
+    let mut first = rule(Match::TexturePath("**".into()));
+    first.lines[0].ty = Some(Normal);
+    let rules = [first, rule(Match::TexturePath("**".into()))];
+    assert_eq!(winner(&rules, &pot()), Some(1));
+    assert_eq!(
+        Matcher::new(&rules)
+            .unwrap()
+            .line(&pot(), Normal)
+            .unwrap()
+            .0,
+        0
+    );
+}
+
+#[test]
+fn exact_type_beats_all_types_in_one_rule() {
+    let mut r = rule(Match::Kind(Kind::Clutter));
+    r.lines.push(Line {
+        ty: Some(Colour),
+        ..Line::default()
+    });
+    let rules = [r];
+    let matcher = Matcher::new(&rules).unwrap();
+    assert_eq!(matcher.line(&pot(), Colour), Some((0, &rules[0].lines[1])));
+    assert_eq!(matcher.line(&pot(), Normal), Some((0, &rules[0].lines[0])));
+}
+
+#[test]
+fn mesh_path_fits_any_of_the_meshes() {
+    let rules = [rule(Match::MeshPath(r"Armor\*.nif".into()))];
+    let mut fact = pot();
+    assert_eq!(winner(&rules, &fact), Some(0));
+    fact.meshes.pop();
+    assert_eq!(winner(&rules, &fact), None);
+}
+
+#[test]
+fn empty_matches_nothing_and_a_broken_glob_is_named() {
+    let mut rules = [
+        rule(Match::TexturePath(String::new())),
+        rule(Match::MeshPath("  ".into())),
+    ];
+    assert_eq!(winner(&rules, &pot()), None);
+    check_path("", "textures").unwrap();
+    rules[1].matches = Match::MeshPath("[".into());
+    let bad = Matcher::new(&rules).unwrap_err();
+    assert_eq!(bad.index, 1);
+    assert!(!bad.message.is_empty());
+    assert_eq!(check_path("[", "meshes"), Err(bad.message));
+}
+
+fn texture(ty: Type, side: u32) -> Fact {
+    Fact {
+        path: format!("textures/{}.dds", ty.id()),
+        primary: Some(ty),
+        types: [ty].into(),
+        levels: vec![(side, side)],
+        ..Fact::default()
+    }
+}
+
+fn chain((mut w, mut h): (u32, u32)) -> Vec<(u32, u32)> {
+    let mut levels = vec![(w, h)];
+    while w > 1 || h > 1 {
+        w = (w / 2).max(1);
+        h = (h / 2).max(1);
+        levels.push((w, h));
+    }
+    levels
+}
+
+fn edit(settings: &Settings, fact: &Fact) -> Edit {
+    plan(settings, std::slice::from_ref(fact))
+        .unwrap()
+        .pop()
+        .unwrap()
+}
+
+fn size(top: (u32, u32), block: bool, max: Max, min: u32) -> Option<(u32, u32)> {
+    let mut s = Settings {
+        resize: true,
+        mips: false,
+        ..Settings::default()
+    };
+    s.sizes.insert(Colour, Sizes { max, min });
+    let fact = Fact {
+        levels: chain(top),
+        block,
+        ..texture(Colour, top.0)
+    };
+    let result = edit(&s, &fact);
+    assert!(result.skips.is_empty());
+    assert_eq!(result.changes(), result.to.is_some());
+    result.to
+}
+
+#[test]
+fn sizes_follow_max_and_min() {
+    for (top, max, min, expected) in [
+        ((4096, 4096), Side(2048), 256, Some((2048, 2048))),
+        ((4096, 256), Side(1024), 256, None),
+        ((4096, 1024), Side(1024), 256, Some((1024, 256))),
+        ((4096, 512), Side(1024), 256, Some((2048, 256))),
+        ((513, 4097), Side(1024), 256, Some((256, 2048))),
+        ((8192, 8192), HalfOwn, 256, Some((4096, 4096))),
+        ((2048, 2048), QuarterOwn, 256, Some((512, 512))),
+        ((512, 512), QuarterOwn, 256, Some((256, 256))),
+        ((4096, 4096), HalfOwn, 4096, None),
+        ((1024, 1024), Side(2048), 256, None),
+        ((12, 12), HalfOwn, 1, Some((6, 6))),
+        ((1, 9), QuarterOwn, 1, Some((1, 2))),
+    ] {
+        assert_eq!(size(top, false, max, min), expected, "{top:?} {max:?}");
+    }
+    assert_eq!(size((24, 24), true, HalfOwn, 1), Some((12, 12)));
+    for top in [(12, 12), (12, 24), (24, 12)] {
+        assert_eq!(size(top, true, HalfOwn, 1), None);
+    }
+}
+
+#[test]
+fn relative_sizes_follow_the_resized_colour() {
+    let mut s = Settings {
+        resize: true,
+        ..Settings::default()
+    };
+    let colour = texture(Colour, 4096);
+    let mut map = texture(Rmaos, 4096);
+    map.colours = vec![colour.path.clone()];
+    let targets = |s: &Settings, facts: &[Fact]| {
+        plan(s, facts)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.to)
+            .collect::<Vec<_>>()
+    };
+    let large = Some((2048, 2048));
+    let small = Some((1024, 1024));
+    assert_eq!(targets(&s, &[colour.clone(), map.clone()]), [large, small]);
+    assert_eq!(targets(&s, &[map.clone(), colour.clone()]), [small, large]);
+    assert_eq!(edit(&s, &map).to, None);
+    let blocked = Fact {
+        mips_possible: false,
+        ..colour.clone()
+    };
+    assert_eq!(targets(&s, &[map.clone(), blocked]), [large, None]);
+
+    s.sizes.get_mut(&Rmaos).unwrap().max = SameAsColour;
+    let tiny = Fact {
+        levels: vec![(512, 512)],
+        ..map.clone()
+    };
+    assert_eq!(targets(&s, &[tiny, colour.clone()]), [None, large]);
+    let second = texture(PbrColour, 2048);
+    s.sizes.get_mut(&PbrColour).unwrap().max = HalfOwn;
+    map.colours.insert(0, second.path.clone());
+    assert_eq!(
+        targets(&s, &[second, map, colour.clone()]),
+        [small, large, large]
+    );
+
+    let mut a = colour;
+    let mut b = texture(Colour, 8192);
+    b.path = "textures/other.dds".into();
+    a.types.insert(Rmaos);
+    b.types.insert(Rmaos);
+    a.levels = chain((4096, 4096));
+    b.levels = chain((8192, 8192));
+    a.colours = vec![b.path.clone()];
+    b.colours = vec![a.path.clone()];
+    s.sizes.get_mut(&Colour).unwrap().max = QuarterOwn;
+    let mut r = rule(Match::TexturePath("**".into()));
+    r.lines[0].ty = Some(Colour);
+    r.lines[0].max = Some(HalfOfColour);
+    s.rules = vec![r];
+    assert_eq!(targets(&s, &[a.clone(), b.clone()]), [small, large]);
+    assert_eq!(targets(&s, &[b, a.clone()]), [large, small]);
+    s.sizes.get_mut(&Colour).unwrap().max = SameAsColour;
+    assert_eq!(edit(&s, &a).to, None);
+}
+
+#[test]
+fn a_rule_line_overrides_only_what_it_sets() {
+    let mut r = rule(Match::TexturePath("**".into()));
+    r.lines[0].max = Some(Side(512));
+    let mut s = Settings {
+        resize: true,
+        mip_mode: MipMode::Rebuild,
+        rules: vec![r],
+        ..Settings::default()
+    };
+    s.sizes.get_mut(&Colour).unwrap().min = 1024;
+    let fact = texture(Colour, 4096);
+    let e = edit(&s, &fact);
+    assert_eq!(e.to, Some((1024, 1024)));
+    assert!(e.mips.unwrap().rebuild);
+    s.rules[0].lines[0].min = Some(256);
+    s.rules[0].lines[0].mips = Some(RuleMips::Add);
+    let e = edit(&s, &fact);
+    assert_eq!(e.to, Some((512, 512)));
+    assert!(!e.mips.unwrap().rebuild);
+    s.mip_mode = MipMode::Add;
+    s.rules[0].lines[0].mips = Some(RuleMips::Rebuild);
+    assert!(edit(&s, &fact).mips.unwrap().rebuild);
+}
+
+#[test]
+fn mountains_stay_at_4096_when_everything_halves() {
+    let mut s = Settings {
+        resize: true,
+        ..Settings::default()
+    };
+    s.sizes.get_mut(&Colour).unwrap().max = HalfOwn;
+    let mut mountain = texture(Colour, 4096);
+    mountain.kinds.insert(Kind::Mountains);
+    assert_eq!(edit(&s, &mountain).to, None);
+    mountain.levels = vec![(8192, 8192)];
+    assert_eq!(edit(&s, &mountain).to, Some((4096, 4096)));
+}
+
+#[test]
+fn switched_off_parts_ignore_rules() {
+    let mut r = rule(Match::TexturePath("**".into()));
+    r.lines[0].mips = Some(RuleMips::Rebuild);
+    r.lines[0].max = Some(HalfOwn);
+    let s = Settings {
+        mips: false,
+        resize: false,
+        compress: false,
+        rules: vec![r],
+        ..Settings::default()
+    };
+    let fact = Fact {
+        compressible: true,
+        levels: chain((4096, 4096)),
+        ..texture(Colour, 4096)
+    };
+    let e = edit(&s, &fact);
+    assert!(!e.changes() && e.skips.is_empty());
+    let mut bad = s;
+    bad.rules[0].matches = Match::TexturePath("[".into());
+    assert_eq!(plan(&bad, &[]).unwrap_err().index, 0);
+}
+
+#[test]
+fn missing_mips() {
+    let mut s = Settings::default();
+    let mut fact = texture(Colour, 256);
+    let e = edit(&s, &fact);
+    assert!(e.changes() && !e.mips.unwrap().rebuild);
+    fact.levels.push((4, 4));
+    assert!(edit(&s, &fact).mips.is_none());
+    fact.levels = vec![(256, 64), (8, 2)];
+    assert!(edit(&s, &fact).mips.is_some());
+    s.advanced.complete_at = 8;
+    assert!(edit(&s, &fact).mips.is_none());
+    s.mip_mode = MipMode::Rebuild;
+    fact.levels = chain((256, 256));
+    assert!(edit(&s, &fact).mips.unwrap().rebuild);
+    assert!(edit(&s, &texture(Colour, 1)).mips.is_none());
+    s.rules = vec![rule(Match::TexturePath("**".into()))];
+    s.rules[0].lines[0].mips = Some(RuleMips::Leave);
+    assert!(edit(&s, &texture(Colour, 256)).mips.is_none());
+}
+
+#[test]
+fn blocked_mips_say_why_only_when_they_were_needed() {
+    let s = Settings::default();
+    let fact = texture(Colour, 256);
+    for (mut f, reason) in [
+        (
+            Fact {
+                levels: vec![(256, 256)],
+                ..Fact::default()
+            },
+            Skip::Unclear,
+        ),
+        (
+            Fact {
+                types: [Colour, Normal].into(),
+                ..fact.clone()
+            },
+            Skip::SeveralTypes,
+        ),
+        (
+            Fact {
+                cube: true,
+                ..fact.clone()
+            },
+            Skip::Cube,
+        ),
+        (
+            Fact {
+                complex_grass: true,
+                ..fact.clone()
+            },
+            Skip::ComplexGrass,
+        ),
+        (
+            Fact {
+                mips_possible: false,
+                ..fact
+            },
+            Skip::Format,
+        ),
+    ] {
+        let e = edit(&s, &f);
+        assert_eq!(e.skips, [reason]);
+        assert!(!e.changes());
+        f.levels = chain((256, 256));
+        let e = edit(&s, &f);
+        assert!(e.skips.is_empty() && !e.changes());
+    }
+}
+
+#[test]
+fn resize_without_a_stored_mip() {
+    let mut s = Settings {
+        resize: true,
+        mips: false,
+        ..Settings::default()
+    };
+    let fact = texture(Colour, 4096);
+    let e = edit(&s, &fact);
+    assert_eq!(e.skips, [Skip::NoStoredMip]);
+    assert!(!e.changes());
+    s.mips = true;
+    let e = edit(&s, &fact);
+    assert_eq!(e.to, Some((2048, 2048)));
+    assert!(e.mips.is_some() && e.skips.is_empty());
+    for (mut f, reason) in [
+        (
+            Fact {
+                cube: true,
+                ..fact.clone()
+            },
+            Skip::Cube,
+        ),
+        (
+            Fact {
+                mips_possible: false,
+                ..fact.clone()
+            },
+            Skip::Format,
+        ),
+        (
+            Fact {
+                primary: None,
+                types: Default::default(),
+                ..fact
+            },
+            Skip::Unclear,
+        ),
+    ] {
+        let e = edit(&s, &f);
+        assert_eq!(e.skips, [reason, Skip::NoStoredMip]);
+        assert!(!e.changes());
+        f.levels.push((2048, 2048));
+        let e = edit(&s, &f);
+        assert_eq!(e.skips, [reason]);
+        assert_eq!(e.to, Some((2048, 2048)));
+        assert!(e.changes() && e.mips.is_none());
+    }
+}
+
+#[test]
+fn bake_and_fill_only_where_they_mean_something() {
+    let s = Settings::default();
+    let mut off = Settings {
+        bake: false,
+        fill: false,
+        ..s.clone()
+    };
+    let mut r = rule(Match::TexturePath("**".into()));
+    r.lines[0].bake_off = true;
+    r.lines[0].fill_off = true;
+    let by_rule = Settings {
+        rules: vec![r],
+        ..s.clone()
+    };
+    for ty in [Rmaos, Complex, Normal, Colour, PbrColour] {
+        for alpha in [AlphaUse::Data, AlphaUse::Blend, AlphaUse::Cutout(90)] {
+            for has_normal in [false, true] {
+                let f = Fact {
+                    alpha,
+                    has_normal,
+                    ..texture(ty, 256)
+                };
+                let m = edit(&s, &f).mips.unwrap();
+                assert_eq!(m.bake, matches!(ty, Rmaos | Complex) && has_normal);
+                assert_eq!(
+                    m.fill,
+                    matches!(ty, Colour | PbrColour) && alpha != AlphaUse::Data
+                );
+                for settings in [&off, &by_rule] {
+                    let m = edit(settings, &f).mips.unwrap();
+                    assert!(!m.bake && !m.fill);
+                }
+            }
+        }
+    }
+    off.fill = true;
+    let f = Fact {
+        alpha: AlphaUse::Blend,
+        ..texture(Colour, 256)
+    };
+    assert!(edit(&off, &f).mips.unwrap().fill);
+}
+
+#[test]
+fn compression_limits() {
+    let mut s = Settings {
+        compress: true,
+        mips: false,
+        ..Settings::default()
+    };
+    let f = Fact {
+        compressible: true,
+        ..texture(Colour, 128)
+    };
+    let e = edit(&s, &f);
+    assert!(e.compress && e.changes() && e.skips.is_empty());
+    for (fact, reason) in [
+        (
+            Fact {
+                levels: vec![(64, 64)],
+                ..f.clone()
+            },
+            Skip::CompressTooSmall,
+        ),
+        (
+            Fact {
+                levels: vec![(130, 128)],
+                ..f.clone()
+            },
+            Skip::CompressSides,
+        ),
+        (
+            Fact {
+                levels: vec![(128, 130)],
+                ..f.clone()
+            },
+            Skip::CompressSides,
+        ),
+        (
+            Fact {
+                gradient: true,
+                ..f.clone()
+            },
+            Skip::Gradient,
+        ),
+    ] {
+        let e = edit(&s, &fact);
+        assert_eq!(e.skips, [reason]);
+        assert!(!e.changes());
+    }
+    assert!(!edit(&s, &texture(Colour, 128)).compress);
+    let unclear = Fact {
+        primary: None,
+        types: Default::default(),
+        ..f.clone()
+    };
+    assert!(!edit(&s, &unclear).compress);
+    let sky = Fact {
+        kinds: [Kind::Untouched].into(),
+        ..f.clone()
+    };
+    assert!(!edit(&s, &sky).compress);
+    s.rules.clear();
+    assert!(edit(&s, &sky).compress);
+    s.advanced.compress_min_side = 128;
+    assert_eq!(edit(&s, &f).skips, [Skip::CompressTooSmall]);
+    s.advanced.compress_min_side = 64;
+    s.resize = true;
+    s.sizes.insert(
+        Colour,
+        Sizes {
+            max: HalfOwn,
+            min: 64,
+        },
+    );
+    let e = edit(
+        &s,
+        &Fact {
+            levels: chain((128, 128)),
+            ..f
+        },
+    );
+    assert_eq!(e.to, Some((64, 64)));
+    assert!(!e.compress);
+    assert_eq!(e.skips, [Skip::CompressTooSmall]);
+}
+
+#[test]
+fn whole_sets_are_ignored() {
+    let s = Settings {
+        pbr: false,
+        complex: false,
+        resize: true,
+        compress: true,
+        ..Settings::default()
+    };
+    let f = Fact {
+        compressible: true,
+        ..texture(Shine, 4096)
+    };
+    for (fact, reason) in [
+        (
+            Fact {
+                pbr: true,
+                ..f.clone()
+            },
+            Skip::PbrOff,
+        ),
+        (
+            Fact {
+                types: [Shine, Complex].into(),
+                ..f.clone()
+            },
+            Skip::ComplexOff,
+        ),
+        (Fact { named: false, ..f }, Skip::NotNamed),
+    ] {
+        let e = edit(&s, &fact);
+        assert_eq!(e.skips, [reason]);
+        assert!(!e.changes());
+    }
+}
+
+#[test]
+fn several_types_take_the_larger_size() {
+    let mut r = rule(Match::TexturePath("**".into()));
+    r.lines = vec![
+        Line {
+            ty: Some(Parallax),
+            max: Some(Side(512)),
+            compress_off: true,
+            ..Line::default()
+        },
+        Line {
+            ty: Some(Colour),
+            max: Some(Side(1024)),
+            ..Line::default()
+        },
+    ];
+    let mut s = Settings {
+        resize: true,
+        compress: true,
+        rules: vec![r],
+        ..Settings::default()
+    };
+    let f = Fact {
+        types: [Colour, Parallax].into(),
+        levels: chain((4096, 4096)),
+        compressible: true,
+        ..texture(Colour, 4096)
+    };
+    let e = edit(&s, &f);
+    assert_eq!(e.to, Some((1024, 1024)));
+    assert!(e.compress);
+    s.rules[0].lines[0].max = Some(Side(2048));
+    assert_eq!(edit(&s, &f).to, Some((2048, 2048)));
+}
+
+#[test]
+fn the_primary_type_is_the_slots_not_the_enums() {
+    let mut r = rule(Match::TexturePath("**".into()));
+    r.lines[0].ty = Some(PbrColour);
+    r.lines[0].compress_off = true;
+    r.lines[0].mips = Some(RuleMips::Leave);
+    let s = Settings {
+        compress: true,
+        rules: vec![r],
+        ..Settings::default()
+    };
+    let mut f = Fact {
+        types: [Parallax, PbrColour].into(),
+        compressible: true,
+        ..texture(PbrColour, 256)
+    };
+    let e = edit(&s, &f);
+    assert!(!e.changes() && e.skips.is_empty());
+    f.primary = Some(Parallax);
+    let e = edit(&s, &f);
+    assert!(e.compress);
+    assert_eq!(e.skips, [Skip::SeveralTypes]);
+}

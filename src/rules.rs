@@ -1,0 +1,369 @@
+use crate::settings::{Kind, Line, Match, Max, MipMode, Rule, RuleMips, Settings, Type};
+use globset::{Glob, GlobBuilder, GlobMatcher};
+use std::collections::{BTreeSet, HashMap};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AlphaUse {
+    Data,
+    Blend,
+    Cutout(u8),
+}
+
+#[derive(Clone, Debug)]
+pub struct Fact {
+    pub path: String,
+    pub primary: Option<Type>,
+    pub types: BTreeSet<Type>,
+    pub named: bool,
+    pub pbr: bool,
+    pub kinds: BTreeSet<Kind>,
+    pub meshes: Vec<String>,
+    pub alpha: AlphaUse,
+    pub levels: Vec<(u32, u32)>,
+    pub block: bool,
+    pub cube: bool,
+    pub complex_grass: bool,
+    pub compressible: bool,
+    pub gradient: bool,
+    pub mips_possible: bool,
+    pub colours: Vec<String>,
+    pub has_normal: bool,
+}
+
+impl Default for Fact {
+    fn default() -> Self {
+        Self {
+            path: String::new(),
+            primary: None,
+            types: BTreeSet::new(),
+            named: true,
+            pbr: false,
+            kinds: BTreeSet::new(),
+            meshes: Vec::new(),
+            alpha: AlphaUse::Data,
+            levels: vec![(4, 4)],
+            block: false,
+            cube: false,
+            complex_grass: false,
+            compressible: false,
+            gradient: false,
+            mips_possible: true,
+            colours: Vec::new(),
+            has_normal: false,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct BadRule {
+    pub index: usize,
+    pub message: String,
+}
+
+pub fn clean_path(text: &str, root: &str) -> String {
+    let mut path = text.trim().replace('\\', "/");
+    path.make_ascii_lowercase();
+    if let Some(i) = path.rfind(&format!("/{root}/")) {
+        path.drain(..=i);
+    } else if !path.is_empty()
+        && !path.starts_with(&format!("{root}/"))
+        && path != "**"
+        && !path.starts_with("**/")
+    {
+        return format!("{root}/{path}");
+    }
+    path
+}
+
+fn glob(text: &str, root: &str) -> Result<Glob, String> {
+    GlobBuilder::new(&clean_path(text, root))
+        .literal_separator(true)
+        .build()
+        .map_err(|err| err.to_string())
+}
+
+pub fn check_path(text: &str, root: &str) -> Result<(), String> {
+    glob(text, root).map(|_| ())
+}
+
+#[derive(Debug)]
+enum Pattern {
+    Texture(String),
+    TexturePath(GlobMatcher),
+    MeshPath(GlobMatcher),
+    Kind(Kind),
+}
+
+#[derive(Debug)]
+pub struct Matcher<'a>(Vec<(usize, Pattern, &'a [Line])>);
+
+impl<'a> Matcher<'a> {
+    pub fn new(rules: &'a [Rule]) -> Result<Matcher<'a>, BadRule> {
+        let mut entries = Vec::with_capacity(rules.len());
+        for (index, rule) in rules.iter().enumerate() {
+            let compile = |text, root| {
+                glob(text, root)
+                    .map(|g| g.compile_matcher())
+                    .map_err(|message| BadRule { index, message })
+            };
+            let pattern = match &rule.matches {
+                Match::Texture(s) | Match::TexturePath(s) | Match::MeshPath(s)
+                    if s.trim().is_empty() =>
+                {
+                    continue
+                }
+                Match::Texture(s) => Pattern::Texture(clean_path(s, "textures")),
+                Match::TexturePath(s) => Pattern::TexturePath(compile(s, "textures")?),
+                Match::MeshPath(s) => Pattern::MeshPath(compile(s, "meshes")?),
+                Match::Kind(kind) => Pattern::Kind(*kind),
+            };
+            entries.push((index, pattern, rule.lines.as_slice()));
+        }
+        entries.sort_by_key(|&(index, _, _)| rules[index].matches.group());
+        Ok(Self(entries))
+    }
+
+    pub fn line(&self, fact: &Fact, ty: Type) -> Option<(usize, &'a Line)> {
+        for (index, pattern, lines) in &self.0 {
+            let fits = match pattern {
+                Pattern::Texture(path) => path == &fact.path,
+                Pattern::TexturePath(glob) => glob.is_match(&fact.path),
+                Pattern::MeshPath(glob) => fact.meshes.iter().any(|mesh| glob.is_match(mesh)),
+                Pattern::Kind(kind) => fact.kinds.contains(kind),
+            };
+            if !fits {
+                continue;
+            }
+            if let Some(line) = lines
+                .iter()
+                .find(|line| line.ty == Some(ty))
+                .or_else(|| lines.iter().find(|line| line.ty.is_none()))
+            {
+                return Some((*index, line));
+            }
+        }
+        None
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mips {
+    pub rebuild: bool,
+    pub bake: bool,
+    pub fill: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Skip {
+    NotNamed,
+    PbrOff,
+    ComplexOff,
+    Unclear,
+    SeveralTypes,
+    Cube,
+    ComplexGrass,
+    Format,
+    NoStoredMip,
+    Gradient,
+    CompressTooSmall,
+    CompressSides,
+}
+
+impl Skip {
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::NotNamed => "no mesh, plugin or settings file names it",
+            Self::PbrOff => "True PBR textures are switched off",
+            Self::ComplexOff => "complex material is switched off",
+            Self::Unclear => "its use is unclear, so its mips were left alone",
+            Self::SeveralTypes => "it is used in several ways, so its mips were left alone",
+            Self::Cube => "new mips for cubemaps are not possible yet",
+            Self::ComplexGrass => "new mips for complex grass are not possible yet",
+            Self::Format => "new mips are not possible for its format",
+            Self::NoStoredMip => "it holds no small enough mip, and making mips is off for it",
+            Self::Gradient => "a colour gradient, compression would show as bands",
+            Self::CompressTooSmall => "too small to compress",
+            Self::CompressSides => "its sides are not multiples of 4, so it cannot be compressed",
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Edit {
+    pub mips: Option<Mips>,
+    pub to: Option<(u32, u32)>,
+    pub compress: bool,
+    pub skips: Vec<Skip>,
+}
+
+impl Edit {
+    pub fn changes(&self) -> bool {
+        self.mips.is_some() || self.to.is_some() || self.compress
+    }
+}
+
+fn long((w, h): (u32, u32)) -> u32 {
+    w.max(h)
+}
+
+fn whole_blocks((w, h): (u32, u32)) -> bool {
+    w.is_multiple_of(4) && h.is_multiple_of(4)
+}
+
+fn size(fact: &Fact, max: Max, min: u32, colour: Option<u32>) -> (u32, u32) {
+    let mut current = fact.levels[0];
+    let limit = match (max, colour) {
+        (Max::Side(n), _) => n,
+        (Max::HalfOwn, _) => long(current) / 2,
+        (Max::QuarterOwn, _) => long(current) / 4,
+        (Max::SameAsColour, Some(n)) => n,
+        (Max::HalfOfColour, Some(n)) => n / 2,
+        _ => return current,
+    };
+    while long(current) > limit.max(1) {
+        let next = ((current.0 / 2).max(1), (current.1 / 2).max(1));
+        if next.0.min(next.1) < min || (fact.block && !whole_blocks(next)) {
+            break;
+        }
+        current = next;
+    }
+    current
+}
+
+fn mips(s: &Settings, fact: &Fact, line: &Line) -> Result<Option<Mips>, Skip> {
+    if !s.mips {
+        return Ok(None);
+    }
+    let mode = match line.mips {
+        Some(RuleMips::Leave) => return Ok(None),
+        Some(RuleMips::Add) => MipMode::Add,
+        Some(RuleMips::Rebuild) => MipMode::Rebuild,
+        None => s.mip_mode,
+    };
+    let needed = match mode {
+        MipMode::Add => long(*fact.levels.last().unwrap()) > s.advanced.complete_at,
+        MipMode::Rebuild => long(fact.levels[0]) > 1,
+    };
+    if !needed {
+        return Ok(None);
+    }
+    let ty = fact.primary.ok_or(Skip::Unclear)?;
+    if fact.types.len() > 1 {
+        return Err(Skip::SeveralTypes);
+    }
+    if fact.cube {
+        return Err(Skip::Cube);
+    }
+    if fact.complex_grass {
+        return Err(Skip::ComplexGrass);
+    }
+    if !fact.mips_possible {
+        return Err(Skip::Format);
+    }
+    Ok(Some(Mips {
+        rebuild: mode == MipMode::Rebuild,
+        bake: s.bake && !line.bake_off && ty.bakes() && fact.has_normal,
+        fill: s.fill && !line.fill_off && ty.is_colour() && fact.alpha != AlphaUse::Data,
+    }))
+}
+
+fn plan_one(
+    s: &Settings,
+    matcher: &Matcher<'_>,
+    fact: &Fact,
+    is_colour: bool,
+    colour: Option<u32>,
+) -> Edit {
+    let mut edit = Edit::default();
+    if !fact.named {
+        edit.skips.push(Skip::NotNamed);
+    } else if fact.pbr && !s.pbr {
+        edit.skips.push(Skip::PbrOff);
+    } else if !s.complex && fact.types.contains(&Type::Complex) {
+        edit.skips.push(Skip::ComplexOff);
+    }
+    if !edit.skips.is_empty() {
+        return edit;
+    }
+
+    let primary = fact.primary.unwrap_or(Type::Colour);
+    let default = Line::default();
+    let line_for = |ty| matcher.line(fact, ty).map_or(&default, |(_, line)| line);
+    let line = line_for(primary);
+    match mips(s, fact, line) {
+        Ok(mips) => edit.mips = mips,
+        Err(reason) => edit.skips.push(reason),
+    }
+    let top = fact.levels[0];
+    if s.resize {
+        let mut target = (1, 1);
+        let others = fact
+            .types
+            .iter()
+            .copied()
+            .filter(|&ty| ty != primary)
+            .map(|ty| (ty, line_for(ty)));
+        for (ty, row) in std::iter::once((primary, line)).chain(others) {
+            let main = &s.sizes[&ty];
+            let mut max = row.max.unwrap_or(main.max);
+            if matches!(max, Max::SameAsColour | Max::HalfOfColour) {
+                if ty.is_colour() {
+                    max = main.max;
+                } else if is_colour {
+                    // A colour shared with another type must not depend on another colour.
+                    continue;
+                }
+            }
+            let reference = if ty.is_colour() { None } else { colour };
+            target = target.max(size(fact, max, row.min.unwrap_or(main.min), reference));
+        }
+        if target != top {
+            if edit.mips.is_some() || fact.levels.contains(&target) {
+                edit.to = Some(target);
+            } else {
+                edit.skips.push(Skip::NoStoredMip);
+            }
+        }
+    }
+    if s.compress && !line.compress_off && fact.compressible && fact.primary.is_some() {
+        let result = edit.to.unwrap_or(top);
+        if fact.gradient {
+            edit.skips.push(Skip::Gradient);
+        } else if long(result) <= s.advanced.compress_min_side {
+            edit.skips.push(Skip::CompressTooSmall);
+        } else if !whole_blocks(result) {
+            edit.skips.push(Skip::CompressSides);
+        } else {
+            edit.compress = true;
+        }
+    }
+    edit
+}
+
+pub fn plan(settings: &Settings, facts: &[Fact]) -> Result<Vec<Edit>, BadRule> {
+    let matcher = Matcher::new(&settings.rules)?;
+    let mut edits: Vec<_> = facts.iter().map(|_| Edit::default()).collect();
+    let mut colours = HashMap::new();
+    for colour_pass in [true, false] {
+        for (fact, edit) in facts.iter().zip(&mut edits) {
+            let is_colour = settings.resize && fact.types.iter().any(|ty| ty.is_colour());
+            if is_colour != colour_pass {
+                continue;
+            }
+            let colour = if settings.resize && !is_colour {
+                fact.colours
+                    .iter()
+                    .filter_map(|path| colours.get(path.as_str()))
+                    .copied()
+                    .max()
+            } else {
+                None
+            };
+            *edit = plan_one(settings, &matcher, fact, is_colour, colour);
+            if is_colour {
+                colours.insert(fact.path.as_str(), long(edit.to.unwrap_or(fact.levels[0])));
+            }
+        }
+    }
+    Ok(edits)
+}
