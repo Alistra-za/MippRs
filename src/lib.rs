@@ -2,6 +2,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod settings;
+
 pub use engine::mip_edit::{
     add, levels_to_add, levels_to_drop, replace, resize, Alpha, Content, Refused,
 };
