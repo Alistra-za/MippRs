@@ -167,6 +167,7 @@ fn opens_with_make_mipmaps() {
     let trial = Trial::new();
     let h = trial.window();
     value(&h, "Preset", "Make mipmaps");
+    value(&h, "Profile", "Choose a profile");
     checked(&h, "Make mipmaps", true);
     checked(&h, "Resize textures", false);
     h.get_by_label(READY);
@@ -356,6 +357,19 @@ fn running_disables_all_but_cancel() {
     h.get_by_label("Start");
 }
 
+fn answer(h: &mut Window, button: &str, closes: bool) {
+    h.get_by_label(button).click();
+    // The command is only in the frame that handles the click.
+    h.step();
+    let commands = &h.output().viewport_output[&egui::ViewportId::ROOT].commands;
+    assert_eq!(
+        commands.contains(&egui::ViewportCommand::Close),
+        closes,
+        "{button}"
+    );
+    h.run();
+}
+
 #[test]
 fn an_outside_edit_is_asked_about() {
     for action in ["Start", "mippr.toml", "Close"] {
@@ -382,13 +396,14 @@ fn an_outside_edit_is_asked_about() {
                 Config::load(&trial.path).unwrap().settings.profile,
                 "Outside"
             );
-            click(
+            answer(
                 &mut h,
                 if load {
                     "Load the file"
                 } else {
                     "Keep what the window shows"
                 },
+                action == "Close",
             );
             let expected = if load { "Outside" } else { "Default" };
             assert_eq!(h.state().config.settings.profile, expected);
@@ -426,11 +441,11 @@ fn closing_waits_for_a_failed_save() {
     assert!(trial.fake.0.borrow().started.is_empty());
     assert!(!h.state_mut().close_requested());
     h.run();
-    click(&mut h, "Go back");
+    answer(&mut h, "Go back", false);
     assert!(h.query_by_label("Close without saving").is_none());
     assert!(!h.state_mut().close_requested());
     h.run();
-    click(&mut h, "Close without saving");
+    answer(&mut h, "Close without saving", true);
     assert!(h.state_mut().close_requested());
     fs::set_permissions(&trial.path, original).unwrap();
     assert!(!Config::load(&trial.path).unwrap().settings.resize);
@@ -449,6 +464,31 @@ fn tab_to(h: &mut Window, name: &str) {
         press(h, Key::Tab);
     }
     panic!("Tab did not reach {name}");
+}
+
+#[test]
+fn keyboard_starts_at_the_first_option_when_the_value_is_missing() {
+    let trial = Trial::new();
+    let mut app = trial.ready();
+    app.config.settings.profile.clear();
+    app.config
+        .settings
+        .sizes
+        .get_mut(&Type::Colour)
+        .unwrap()
+        .max = Max::Side(16384);
+    let mut h = window(app);
+    tab_to(&mut h, "Profile");
+    press(&mut h, Key::Space);
+    assert!(h.get_by_label("Profile: Default").is_focused());
+    press(&mut h, Key::ArrowDown);
+    press(&mut h, Key::Enter);
+    value(&h, "Profile", "Profile: Other");
+    tab_to(&mut h, "Colour max");
+    press(&mut h, Key::Enter);
+    assert!(h.get_by_label("No limit").is_focused());
+    press(&mut h, Key::Space);
+    value(&h, "Colour max", "No limit");
 }
 
 #[test]
@@ -553,6 +593,66 @@ fn fits_or_scrolls() {
     assert!(h.get_by_label("Start").rect().bottom() <= 500.);
     click(&mut h, "Start");
     h.get_by_label("Choose your Mod Organizer folder first.");
+}
+
+#[test]
+fn empty_mo2_paths_use_the_defaults() {
+    let trial = Trial::new();
+    let root = trial.instance();
+    fs::write(
+        root.join("ModOrganizer.ini"),
+        "[Settings]\nbase_directory=  \nprofiles_directory=\nmod_directory=   ",
+    )
+    .unwrap();
+    assert_eq!(mods::profiles(&root).unwrap(), ["Default", "Other"]);
+    assert_eq!(
+        mods::default_output(&root).unwrap(),
+        root.join("mods/MippRs_Output")
+    );
+}
+
+#[test]
+fn relative_instance_uses_the_base_directory_once() {
+    let trial = Trial::new();
+    let root = trial.instance();
+    let relative = root.strip_prefix(std::env::current_dir().unwrap()).unwrap();
+    fs::write(
+        &trial.path,
+        format!("[mods]\ninstance = '{}'", relative.display()),
+    )
+    .unwrap();
+    for prefix in ["%BASE_DIR%/", ""] {
+        fs::write(
+            root.join("ModOrganizer.ini"),
+            format!(
+                "[Settings]\nprofiles_directory={prefix}profiles\nmod_directory={prefix}My mods"
+            ),
+        )
+        .unwrap();
+        let app = trial.app(ALL);
+        assert_eq!(app.profiles, ["Default", "Other"]);
+        assert_eq!(
+            mods::default_output(&app.config.settings.instance).unwrap(),
+            relative.join("My mods/MippRs_Output")
+        );
+    }
+}
+
+#[test]
+fn readable_profiles_stay_available_when_another_is_locked() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let trial = Trial::new();
+    let root = trial.instance();
+    let _locked = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(root.join("profiles/Other/modlist.txt"))
+        .unwrap();
+    assert_eq!(mods::profiles(&root).unwrap(), ["Default"]);
+    fs::remove_file(root.join("profiles/Default/modlist.txt")).unwrap();
+    assert!(mods::profiles(&root)
+        .unwrap_err()
+        .contains("Could not read the profiles"));
 }
 
 #[test]

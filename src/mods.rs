@@ -29,6 +29,7 @@ impl Instance {
         let ini = Ini::parse(text.trim_start_matches('\u{feff}'));
         let base = ini
             .get("Settings", "base_directory")
+            .filter(|dir| !dir.trim().is_empty())
             .map_or_else(|| root.to_owned(), |dir| root.join(dir));
         Ok(Self { ini, base })
     }
@@ -37,9 +38,14 @@ impl Instance {
         let dir = self
             .ini
             .get("Settings", key)
+            .filter(|dir| !dir.trim().is_empty())
             .unwrap_or_else(|| default.into());
-        self.base
-            .join(dir.replace("%BASE_DIR%", &self.base.to_string_lossy()))
+        if dir.contains("%BASE_DIR%") {
+            dir.replace("%BASE_DIR%", &self.base.to_string_lossy())
+                .into()
+        } else {
+            self.base.join(dir)
+        }
     }
 
     pub(crate) fn default_output(&self) -> PathBuf {
@@ -65,20 +71,35 @@ fn profile_names(dir: &Path) -> io::Result<Vec<String>> {
         Err(e) => return Err(e),
     };
     let mut names = Vec::new();
+    let mut failure = None;
     for entry in entries {
-        let entry = entry?;
-        if !fs::metadata(entry.path())?.is_dir() {
-            continue;
+        match entry.and_then(profile_name) {
+            Ok(Some(name)) => names.push(name),
+            Ok(None) => {}
+            Err(e) => failure = Some(e),
         }
-        match fs::metadata(entry.path().join("modlist.txt")) {
-            Ok(file) if file.is_file() => {
-                names.push(entry.file_name().to_string_lossy().into_owned())
-            }
-            Ok(_) => {}
-            Err(e) if e.kind() == ErrorKind::NotFound => {}
-            Err(e) => return Err(e),
+    }
+    if names.is_empty() {
+        if let Some(e) = failure {
+            return Err(e);
         }
     }
     names.sort_by_key(|name| name.to_lowercase());
     Ok(names)
+}
+
+fn profile_name(entry: fs::DirEntry) -> io::Result<Option<String>> {
+    if !fs::metadata(entry.path())?.is_dir() {
+        return Ok(None);
+    }
+    let list = entry.path().join("modlist.txt");
+    match fs::metadata(&list) {
+        Ok(file) if file.is_file() => {
+            fs::File::open(list)?;
+            Ok(Some(entry.file_name().to_string_lossy().into_owned()))
+        }
+        Ok(_) => Ok(None),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
 }

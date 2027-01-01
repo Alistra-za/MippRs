@@ -66,6 +66,7 @@ impl App {
             });
             let edit = Button::new(format!("Edit rules ({})", self.config.settings.rules.len()));
             if ui.add_sized([ui.available_width(), 26.], edit).clicked() {
+                self.focus_rules = self.rules_open;
                 self.rules_open = true;
             }
         });
@@ -151,7 +152,13 @@ fn mods(ui: &mut Ui, app: &mut App) {
             ui.available_width(),
             &mut s.profile,
             app.profiles.iter().cloned(),
-            |name| format!("Profile: {name}"),
+            |name| {
+                if name.is_empty() {
+                    "Choose a profile".into()
+                } else {
+                    format!("Profile: {name}")
+                }
+            },
         )
         .on_hover_text("Choose the profile whose mods you want to use.");
         if let Some(path) = folder(
@@ -214,7 +221,7 @@ pub(super) fn combo<T: PartialEq>(
                 if r.clicked() {
                     ui.close();
                 }
-                if active {
+                if active || selected.is_none() {
                     selected = Some(r);
                 }
             }

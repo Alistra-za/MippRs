@@ -64,15 +64,20 @@ pub fn clean_path(text: &str, root: &str) -> String {
     let mut path = text.trim().replace('\\', "/");
     path.make_ascii_lowercase();
     if let Some(i) = path.rfind(&format!("/{root}/")) {
-        path.drain(..=i);
-    } else if !path.is_empty()
+        return path[i + 1..].to_owned();
+    }
+    let mut path = path.trim_start_matches('/');
+    while let Some(rest) = path.strip_prefix("./") {
+        path = rest.trim_start_matches('/');
+    }
+    if !path.is_empty()
         && !path.starts_with(&format!("{root}/"))
         && path != "**"
         && !path.starts_with("**/")
     {
         return format!("{root}/{path}");
     }
-    path
+    path.to_owned()
 }
 
 fn glob(text: &str, root: &str) -> Result<Glob, String> {

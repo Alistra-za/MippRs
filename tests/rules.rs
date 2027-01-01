@@ -39,6 +39,10 @@ fn clean_path_takes_what_people_paste() {
     for (input, expected, actual) in [
         (r"D:\MO2\mods\Some Mod\Textures\Clutter\Pot.dds", path, path),
         (r"Clutter\Pot.dds", path, path),
+        (r"\Clutter\Pot.dds", path, path),
+        ("././clutter/pot.dds", path, path),
+        (r"//.\./\clutter\pot.dds", path, path),
+        ("./**/clutter/**", "**/clutter/**", path),
         (path, path, path),
         (" textures/mod/TEXTURES/clutter/pot.dds ", path, path),
         (r"**\Clutter\**", "**/clutter/**", path),
@@ -61,12 +65,13 @@ fn clean_path_takes_what_people_paste() {
             "{input}"
         );
     }
-    let mesh = r"meshes\Armor\**";
-    assert_eq!(clean_path(mesh, "meshes"), "meshes/armor/**");
-    assert_eq!(
-        winner(&[rule(Match::MeshPath(mesh.into()))], &pot()),
-        Some(0)
-    );
+    for mesh in [r"meshes\Armor\**", "/././armor/**"] {
+        assert_eq!(clean_path(mesh, "meshes"), "meshes/armor/**");
+        assert_eq!(
+            winner(&[rule(Match::MeshPath(mesh.into()))], &pot()),
+            Some(0)
+        );
+    }
 }
 
 #[test]
@@ -503,46 +508,44 @@ fn resize_without_a_stored_mip() {
 
 #[test]
 fn bake_and_fill_only_where_they_mean_something() {
-    let s = Settings::default();
-    let mut off = Settings {
-        bake: false,
-        fill: false,
-        ..s.clone()
-    };
-    let mut r = rule(Match::TexturePath("**".into()));
-    r.lines[0].bake_off = true;
-    r.lines[0].fill_off = true;
-    let by_rule = Settings {
-        rules: vec![r],
-        ..s.clone()
-    };
-    for ty in [Rmaos, Complex, Normal, Colour, PbrColour] {
-        for alpha in [AlphaUse::Data, AlphaUse::Blend, AlphaUse::Cutout(90)] {
-            for has_normal in [false, true] {
-                let f = Fact {
-                    alpha,
-                    has_normal,
-                    ..texture(ty, 256)
-                };
-                let m = edit(&s, &f).mips.unwrap();
-                assert_eq!(m.bake, matches!(ty, Rmaos | Complex) && has_normal);
-                assert_eq!(
-                    m.fill,
-                    matches!(ty, Colour | PbrColour) && alpha != AlphaUse::Data
-                );
-                for settings in [&off, &by_rule] {
-                    let m = edit(settings, &f).mips.unwrap();
-                    assert!(!m.bake && !m.fill);
+    fn check(s: &Settings, bake: bool, fill: bool) {
+        for ty in [Rmaos, Complex, Normal, Colour, PbrColour] {
+            for alpha in [AlphaUse::Data, AlphaUse::Blend, AlphaUse::Cutout(90)] {
+                for has_normal in [false, true] {
+                    let f = Fact {
+                        alpha,
+                        has_normal,
+                        ..texture(ty, 256)
+                    };
+                    let m = edit(s, &f).mips.unwrap();
+                    assert_eq!(m.bake, bake && matches!(ty, Rmaos | Complex) && has_normal);
+                    assert_eq!(
+                        m.fill,
+                        fill && matches!(ty, Colour | PbrColour) && alpha != AlphaUse::Data
+                    );
                 }
             }
         }
     }
-    off.fill = true;
-    let f = Fact {
-        alpha: AlphaUse::Blend,
-        ..texture(Colour, 256)
-    };
-    assert!(edit(&off, &f).mips.unwrap().fill);
+
+    let s = Settings::default();
+    check(&s, true, true);
+    for (bake, fill) in [(false, true), (true, false), (false, false)] {
+        let switches = Settings {
+            bake,
+            fill,
+            ..s.clone()
+        };
+        let mut r = rule(Match::TexturePath("**".into()));
+        r.lines[0].bake_off = !bake;
+        r.lines[0].fill_off = !fill;
+        let by_rule = Settings {
+            rules: vec![r],
+            ..s.clone()
+        };
+        check(&switches, bake, fill);
+        check(&by_rule, bake, fill);
+    }
 }
 
 #[test]

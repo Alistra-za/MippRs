@@ -69,8 +69,14 @@ impl eframe::App for Window {
             app.set_opener(move || open_config(&path));
         }
         if app.rules_open {
+            let id = ViewportId::from_hash_of("rules");
+            if std::mem::take(&mut app.focus_rules) {
+                ui.ctx()
+                    .send_viewport_cmd_to(id, ViewportCommand::Minimized(false));
+                ui.ctx().send_viewport_cmd_to(id, ViewportCommand::Focus);
+            }
             ui.ctx().show_viewport_immediate(
-                ViewportId::from_hash_of("rules"),
+                id,
                 ViewportBuilder::default()
                     .with_title("Rules")
                     .with_inner_size([760., 560.]),
@@ -113,4 +119,61 @@ fn main() -> eframe::Result {
             }))
         }),
     )
+}
+
+#[test]
+fn edit_rules_restores_and_focuses_an_open_window_once() {
+    use eframe::App as _;
+    use egui_kittest::{kittest::Queryable, Harness};
+
+    let dir = tempfile::tempdir().unwrap();
+    let screen = Screen::open(
+        &dir.path().join("mippr.toml"),
+        false,
+        Available {
+            compress: false,
+            fill: false,
+            bake: false,
+        },
+        Box::new(StageOne),
+    );
+    let window = Window {
+        screen,
+        config_path: None,
+    };
+    let mut frame = eframe::Frame::_new_kittest();
+    egui::Context::set_immediate_viewport_renderer(|ctx, child| {
+        let mut input = egui::RawInput {
+            viewport_id: child.ids.this,
+            ..Default::default()
+        };
+        input.viewports.entry(child.ids.this).or_default().parent = Some(child.ids.parent);
+        ctx.run_ui(input, child.viewport_ui_cb)
+            .textures_delta
+            .clear();
+    });
+    let mut h = Harness::builder()
+        .with_size([760., 652.])
+        .with_context_setup(|ctx| {
+            ctx.set_embed_viewports(false);
+            look::apply(ctx);
+        })
+        .build_ui_state(move |ui, app: &mut Window| app.ui(ui, &mut frame), window);
+    let id = ViewportId::from_hash_of("rules");
+    h.get_by_label("Edit rules (5)").click();
+    h.run();
+    for minimized in [false, true] {
+        h.input_mut().viewports.entry(id).or_default().minimized = Some(minimized);
+        h.get_by_label("Edit rules (5)").click();
+        h.step();
+        let commands = &h.output().viewport_output[&id].commands;
+        assert!(commands.contains(&ViewportCommand::Focus), "{commands:?}");
+        if minimized {
+            assert!(commands.contains(&ViewportCommand::Minimized(false)));
+        }
+        h.step();
+        assert!(!h.output().viewport_output[&id]
+            .commands
+            .contains(&ViewportCommand::Focus));
+    }
 }

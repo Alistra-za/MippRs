@@ -131,6 +131,88 @@ fn every_value_round_trips() {
 }
 
 #[test]
+fn edits_survive_different_table_spellings() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mippr.toml");
+    let rules = "[[rule]]\nkind='skin'\nline=[{max=512}] # cap\n[[rule]]\nkind='hair'";
+    for (resize, rules) in [
+        ("resize = { enabled = true }", rules),
+        ("resize = { sizes = { colour = { min = 64 } } }", rules),
+        ("resize.enabled = true", rules),
+        (
+            "resize.enabled = true\n[resize.sizes]\ncolour.max = 512",
+            rules,
+        ),
+        ("resize.sizes.colour.max = 512", rules),
+        ("resize = { sizes.colour.max = 512 }", rules),
+        ("[resize]\nsizes.colour = { max = 512 }", rules),
+        ("[resize.sizes.colour]\nmax = 512", rules),
+        (
+            "resize = { sizes = {} }",
+            "rule = [\n { kind='skin',\n # cap\n line=[{max=512}] },\n { kind='hair' }\n]",
+        ),
+        (
+            "resize.enabled = true",
+            "[[rule]]\nkind='skin'\n[[rule.line]]\nmax=512 # cap\n[[rule]]\nkind='hair'",
+        ),
+    ] {
+        let text = format!("{resize} # sizes\n{rules}\n");
+        fs::write(&path, &text).unwrap();
+        let mut config = Config::load(&path).unwrap();
+        let s = &mut config.settings;
+        s.apply(Preset::Quality);
+        s.profile = "Winter".into();
+        s.complex = false;
+        s.advanced.complete_at = 1;
+        assert_eq!(s.rules[0].lines[0].max, Some(Max::Side(512)));
+        s.rules[0].lines[0].max = Some(Max::Side(1024));
+        s.rules[0].lines.push(Line {
+            ty: Some(Type::Normal),
+            ..Line::default()
+        });
+        s.rules.swap(0, 1);
+        s.rules[0].matches = Match::TexturePath("one.dds".into());
+        s.rules[1].matches = Match::MeshPath("armor/**".into());
+        s.rules.push(rule(Match::Kind(Kind::Grass)));
+        let expected = s.clone();
+        config.save().unwrap();
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(
+            saved.contains("# sizes") && saved.contains("# cap"),
+            "{saved}"
+        );
+        assert_eq!(
+            Config::load(&path).unwrap().settings,
+            expected,
+            "{text} became {saved}"
+        );
+        let s = &mut config.settings;
+        s.preset = Preset::Custom;
+        s.sizes.get_mut(&Type::Colour).unwrap().min = 128;
+        s.rules[1].lines.reverse();
+        config.save().unwrap();
+        assert_eq!(Config::load(&path).unwrap().settings, config.settings);
+    }
+}
+
+#[test]
+fn save_refuses_to_write_settings_that_would_load_differently() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mippr.toml");
+    let original = "# keep me\n";
+    fs::write(&path, original).unwrap();
+    let mut config = Config::load(&path).unwrap();
+    config.settings.preset = Preset::Quality;
+    let error = config.save().unwrap_err();
+    assert!(error.to_string().contains("mippr.toml"), "{error}");
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    config.settings.apply(Preset::Quality);
+    config.settings.sizes.get_mut(&Type::Colour).unwrap().min = 7;
+    assert!(config.save_anyway().is_err());
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+}
+
+#[test]
 fn comments_and_order_survive_a_save() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("mippr.toml");
@@ -180,6 +262,13 @@ line = [{type='all', mips = "leave"}] # unchanged
 fn comments_in_rules_survive() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("mippr.toml");
+    let empty = "rule = [] # no exceptions\n";
+    fs::write(&path, empty).unwrap();
+    let mut config = Config::load(&path).unwrap();
+    config.settings.profile = "Winter".into();
+    config.save().unwrap();
+    assert!(fs::read_to_string(&path).unwrap().contains(empty));
+
     let block = |id: &str, kind: &str| {
         format!("# {id}\n[[rule]]\nkind = '{kind}'\nline = [\n  {{ type = 'normal', max = 512, min = 128 }}, # {id} cap\n]\n")
     };
@@ -187,7 +276,7 @@ fn comments_in_rules_survive() {
     let b = block("second", "mountains");
     let c = block("third", "grass");
     fs::write(&path, format!("{a}{b}{c}")).unwrap();
-    let mut config = Config::load(&path).unwrap();
+    config.reload().unwrap();
     config.settings.rules[0].lines[0].min = Some(256);
     config.settings.rules.rotate_right(1);
     config.settings.rules.push(rule(Match::Kind(Kind::Hair)));
@@ -285,6 +374,8 @@ fn errors_name_the_line() {
         ("# hi\nwrong = 0", 2, "wrong"),
         ("[include]\npbr = 'true'", 2, "pbr"),
         ("[advanced]\nthreads = -1", 2, "threads"),
+        ("[advanced]\ncomplete_at = 0", 2, "complete_at"),
+        ("[advanced]\ncomplete_at = -1", 2, "complete_at"),
         ("[mods]\nprofile = 7", 2, "profile"),
         ("[resize.sizes]\ncolour = { mix = 256 }", 2, "mix"),
         ("[resize.sizes]\nother = {}", 2, "other"),
@@ -305,6 +396,13 @@ fn errors_name_the_line() {
         ("[mipmaps]\nmode = 'leave'", 2, "mode"),
         ("# preset\npreset = 'fast'", 2, "preset"),
         ("# none\n[[rule]]\nname = 'A'", 2, "match"),
+        ("rule = [\n {name='A'}]", 2, "match"),
+        ("rule = [\n 42]", 2, "table"),
+        (
+            "[[rule]]\nkind='skin'\n[[rule.line]]\n[[rule.line]]",
+            4,
+            "type",
+        ),
         ("[[rule]]\nkind = 'hair'\ntexture = 'a'", 3, "match"),
         ("[[rule]]\nkind = 'bad'", 2, "kind"),
         ("[[rule]]\nkind = 'skin'\nbuilt_in = 'grass'", 3, "built_in"),
@@ -458,4 +556,13 @@ fn windows_text_files_stay_readable() {
     let saved = fs::read_to_string(&path).unwrap();
     assert!(!saved.contains("\r\r"), "{saved:?}");
     assert_eq!(Config::load(&path).unwrap().settings, config.settings);
+    for note in [
+        "One\r\nTwo, longer",
+        "One\nTwo",
+        "One\rTwo \"C:\\x\"\t\u{1}",
+    ] {
+        config.settings.rules[0].note = note.into();
+        config.save().unwrap();
+        assert_eq!(Config::load(&path).unwrap().settings, config.settings);
+    }
 }

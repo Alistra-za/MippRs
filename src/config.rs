@@ -17,6 +17,8 @@ pub enum ConfigError {
     Line { line: usize, message: String },
     #[error("mippr.toml was changed outside the app.")]
     ChangedOutside,
+    #[error("Some settings would change when mippr.toml is opened again. Nothing was saved.")]
+    WouldChange,
 }
 
 #[derive(Debug)]
@@ -71,6 +73,9 @@ impl Config {
                 // A note over several lines still holds its own \r\n.
                 text = text.replace("\r\n", "\n").replace('\n', "\r\n");
             }
+        }
+        if parse(&text)? != self.settings {
+            return Err(ConfigError::WouldChange);
         }
         texcore::dds::write_atomic(&self.path, text.as_bytes())?;
         self.text = Some(text);
@@ -165,6 +170,14 @@ impl<'a> Field<'a> {
             .ok_or_else(|| self.invalid("must be a table."))
     }
 
+    fn rows(&self) -> Result<impl Iterator<Item = &'a Item>, ConfigError> {
+        let item = self.item;
+        if !item.is_array() && !item.is_array_of_tables() {
+            return Err(self.invalid("must be a list of tables."));
+        }
+        Ok(rows(item))
+    }
+
     fn string(&self) -> Result<&'a str, ConfigError> {
         self.item
             .as_str()
@@ -217,6 +230,10 @@ impl<'a> Field<'a> {
     }
 }
 
+fn rows(item: &Item) -> impl Iterator<Item = &Item> {
+    (0..).map_while(|index| item.get(index))
+}
+
 fn parse(text: &str) -> Result<Settings, ConfigError> {
     let doc = document(text)?;
     let mut s = Settings::default();
@@ -225,11 +242,7 @@ fn parse(text: &str) -> Result<Settings, ConfigError> {
         match field.key {
             "preset" => s.preset = field.choice(PRESETS)?,
             "rule" => {
-                let tables = field
-                    .item
-                    .as_array_of_tables()
-                    .ok_or_else(|| field.invalid("needs a [[rule]] heading."))?;
-                for (index, table) in tables.iter().enumerate() {
+                for (index, table) in field.rows()?.enumerate() {
                     s.rules.push(read_rule(text, table, index, &mut built_ins)?);
                 }
             }
@@ -249,7 +262,12 @@ fn parse(text: &str) -> Result<Settings, ConfigError> {
                         ("mipmaps", "fill") => s.fill = f.boolean()?,
                         ("compress", "enabled") => s.compress = f.boolean()?,
                         ("advanced", "summary_first") => s.advanced.summary_first = f.boolean()?,
-                        ("advanced", "complete_at") => s.advanced.complete_at = f.number()?,
+                        ("advanced", "complete_at") => {
+                            s.advanced.complete_at =
+                                f.number().ok().filter(|&n| n > 0).ok_or_else(|| {
+                                    f.invalid("must be a whole number of at least 1.")
+                                })?;
+                        }
                         ("advanced", "compress_min_side") => {
                             s.advanced.compress_min_side = f.size()?
                         }
@@ -294,7 +312,7 @@ fn read_sizes(text: &str, table: &dyn TableLike, s: &mut Settings) -> Result<(),
 
 fn read_rule(
     text: &str,
-    table: &Table,
+    item: &Item,
     index: usize,
     built_ins: &mut Vec<Rule>,
 ) -> Result<Rule, ConfigError> {
@@ -303,6 +321,9 @@ fn read_rule(
     let mut name = String::new();
     let mut note = String::new();
     let mut lines = vec![];
+    let table = item
+        .as_table_like()
+        .ok_or_else(|| error(text, item.span(), "Each rule must be a table."))?;
     for f in fields(text, table) {
         match f.key {
             "name" => name = f.string()?.into(),
@@ -318,19 +339,17 @@ fn read_rule(
                 built_in = built_ins.swap_remove(position).built_in;
             }
             "line" => {
-                let array = f
-                    .item
-                    .as_array()
-                    .ok_or_else(|| f.invalid("must be a list of tables."))?;
-                for value in array {
-                    let row = value.as_inline_table().ok_or_else(|| {
+                for value in f.rows()? {
+                    let row = value.as_table_like().ok_or_else(|| {
                         error(text, value.span(), "Each rule line must be a table.")
                     })?;
                     let line = read_line(text, row)?;
                     if lines.iter().any(|other: &Line| other.ty == line.ty) {
                         return Err(error(
                             text,
-                            row.get("type").and_then(Value::span).or_else(|| row.span()),
+                            row.get("type")
+                                .and_then(Item::span)
+                                .or_else(|| value.span()),
                             "A type can appear only once in each rule.",
                         ));
                     }
@@ -360,7 +379,7 @@ fn read_rule(
     let matches = matches.ok_or_else(|| {
         error(
             text,
-            table.span(),
+            item.span(),
             "A rule needs one match. Choose texture, texture_path, mesh_path or kind.",
         )
     })?;
@@ -374,7 +393,7 @@ fn read_rule(
     })
 }
 
-fn read_line(text: &str, table: &InlineTable) -> Result<Line, ConfigError> {
+fn read_line(text: &str, table: &dyn TableLike) -> Result<Line, ConfigError> {
     let mut line = Line::default();
     for f in fields(text, table) {
         match f.key {
@@ -412,9 +431,28 @@ fn max_value(max: Max) -> Value {
     }
 }
 
+// Line breaks as escapes: a raw one would take on the line endings of the file.
+fn one_line(text: &str) -> Value {
+    let mut quoted = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '\n' => quoted.push_str("\\n"),
+            '\r' => quoted.push_str("\\r"),
+            '"' | '\\' => quoted.extend(['\\', c]),
+            c if c.is_control() => quoted.push_str(&format!("\\u{:04X}", c as u32)),
+            c => quoted.push(c),
+        }
+    }
+    quoted.push('"');
+    quoted.parse().unwrap()
+}
+
 // Keep the original spelling, quotes and spacing of unchanged values.
 fn set(table: &mut dyn TableLike, key: &str, value: impl Into<Value>, add: bool) {
     let mut value = value.into();
+    if let Some(text) = value.as_str().filter(|s| s.contains(['\n', '\r'])) {
+        value = one_line(text);
+    }
     if let Some(old) = table.get_mut(key).and_then(Item::as_value_mut) {
         if old.as_str().is_some_and(|s| Some(s) == value.as_str())
             || old.as_bool().is_some_and(|b| Some(b) == value.as_bool())
@@ -597,16 +635,46 @@ fn write_settings(doc: &mut DocumentMut, s: &Settings, first: bool) {
     }
 }
 
+fn clear_rows(list: &mut Item) -> Item {
+    let old = list.clone();
+    if let Some(array) = list.as_array_mut() {
+        array.clear();
+    } else {
+        list.as_array_of_tables_mut().unwrap().clear();
+    }
+    old
+}
+
+fn push_row<'a>(
+    list: &'a mut Item,
+    source: Option<&Item>,
+    position: Option<isize>,
+) -> &'a mut Item {
+    let len = if let Some(array) = list.as_array_mut() {
+        let row = source
+            .and_then(Item::as_inline_table)
+            .cloned()
+            .unwrap_or_default();
+        array.push_formatted(Value::InlineTable(row));
+        array.len()
+    } else {
+        let tables = list.as_array_of_tables_mut().unwrap();
+        let mut row = source.and_then(Item::as_table).cloned().unwrap_or_default();
+        // A [[rule.line]] with no position follows its parent when the rule moves.
+        row.set_position(position);
+        tables.push(row);
+        tables.len()
+    };
+    &mut list[len - 1]
+}
+
 fn write_rules(doc: &mut DocumentMut, rules: &[Rule]) {
-    if rules.is_empty() {
+    if rules.is_empty() && !doc.get("rule").is_some_and(Item::is_array) {
         doc.remove("rule");
         return;
     }
-    let tables = doc["rule"]
-        .or_insert(Item::ArrayOfTables(ArrayOfTables::new()))
-        .as_array_of_tables_mut()
-        .unwrap();
-    let old = std::mem::take(tables);
+    let tables = doc["rule"].or_insert(Item::ArrayOfTables(ArrayOfTables::new()));
+    let old = clear_rows(tables);
     for (index, rule) in rules.iter().enumerate() {
         let (key, target) = match &rule.matches {
             Match::Texture(path) => ("texture", path.as_str()),
@@ -615,48 +683,44 @@ fn write_rules(doc: &mut DocumentMut, rules: &[Rule]) {
             Match::Kind(kind) => ("kind", kind.id()),
         };
         let source = rule.source.and_then(|i| old.get(i));
-        let mut table = source.cloned().unwrap_or_default();
-        if let Some(original) = source.filter(|t| !t.contains_key(key)) {
+        let position = old
+            .get(index)
+            .and_then(Item::as_table)
+            .and_then(Table::position);
+        let row = push_row(tables, source, position);
+        if let Some(original) = source
+            .and_then(Item::as_table_like)
+            .filter(|t| !t.contains_key(key))
+        {
             // Renaming a match by removing and appending it loses its position and comments.
-            table.clear();
-            for (name, item) in original {
+            row.as_table_like_mut().unwrap().clear();
+            for (name, item) in original.iter() {
                 let old_key = original.key(name).unwrap();
-                if matches!(name, "texture" | "texture_path" | "mesh_path" | "kind") {
-                    let new_key = Key::new(key).with_leaf_decor(old_key.leaf_decor().clone());
+                let new_key = if matches!(name, "texture" | "texture_path" | "mesh_path" | "kind") {
+                    Key::new(key).with_leaf_decor(old_key.leaf_decor().clone())
+                } else {
+                    old_key.clone()
+                };
+                if let Some(table) = row.as_table_mut() {
                     table.insert_formatted(&new_key, item.clone());
                 } else {
-                    table.insert_formatted(old_key, item.clone());
+                    row.as_inline_table_mut()
+                        .unwrap()
+                        .insert_formatted(&new_key, item.as_value().unwrap().clone());
                 }
             }
         }
-        // toml_edit prints tables in their original document positions.
-        table.set_position(old.get(index).and_then(Table::position));
-        optional(
-            &mut table,
-            "built_in",
-            rule.built_in.as_deref().map(Value::from),
-        );
-        set(
-            &mut table,
-            "name",
-            rule.name.as_str(),
-            !rule.name.is_empty(),
-        );
-        set(
-            &mut table,
-            "note",
-            rule.note.as_str(),
-            !rule.note.is_empty(),
-        );
-        set(&mut table, key, target, true);
+        let table = row.as_table_like_mut().unwrap();
+        optional(table, "built_in", rule.built_in.as_deref().map(Value::from));
+        set(table, "name", rule.name.as_str(), !rule.name.is_empty());
+        set(table, "note", rule.note.as_str(), !rule.note.is_empty());
+        set(table, key, target, true);
         if !rule.lines.is_empty() || table.contains_key("line") {
-            let array = table["line"]
-                .or_insert(Item::Value(Array::new().into()))
-                .as_array_mut()
-                .unwrap();
+            let array = table
+                .entry("line")
+                .or_insert(Item::Value(Array::new().into()));
             write_lines(array, &rule.lines);
         }
-        tables.push(table);
     }
 }
 
@@ -668,43 +732,23 @@ fn optional(table: &mut dyn TableLike, key: &str, value: Option<Value>) {
     }
 }
 
-fn write_lines(array: &mut Array, lines: &[Line]) {
-    let old = array.clone();
-    array.clear();
+fn write_lines(array: &mut Item, lines: &[Line]) {
+    let old = clear_rows(array);
     for line in lines {
         let ty = line.ty.map_or("all", Type::id);
-        let original = old.iter().find(|v| {
-            v.as_inline_table()
-                .unwrap()
-                .get("type")
-                .and_then(Value::as_str)
-                .unwrap_or("all")
-                == ty
-        });
-        let mut row = original
-            .and_then(Value::as_inline_table)
-            .cloned()
-            .unwrap_or_default();
-        set(
-            &mut row,
-            "type",
-            ty,
-            original.is_none() || line.ty.is_some(),
-        );
-        optional(&mut row, "max", line.max.map(max_value));
-        optional(&mut row, "min", line.min.map(|n| Value::from(i64::from(n))));
-        optional(
-            &mut row,
-            "mips",
-            line.mips.map(|m| Value::from(id(m, MIPS))),
-        );
+        let original =
+            rows(&old).find(|v| v.get("type").and_then(Item::as_str).unwrap_or("all") == ty);
+        let row = push_row(array, original, None).as_table_like_mut().unwrap();
+        set(row, "type", ty, original.is_none() || line.ty.is_some());
+        optional(row, "max", line.max.map(max_value));
+        optional(row, "min", line.min.map(|n| Value::from(i64::from(n))));
+        optional(row, "mips", line.mips.map(|m| Value::from(id(m, MIPS))));
         for (key, off) in [
             ("bake", line.bake_off),
             ("fill", line.fill_off),
             ("compress", line.compress_off),
         ] {
-            optional(&mut row, key, off.then(|| Value::from(false)));
+            optional(row, key, off.then(|| Value::from(false)));
         }
-        array.push_formatted(Value::InlineTable(row));
     }
 }
