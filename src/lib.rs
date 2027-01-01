@@ -9,6 +9,7 @@ pub mod mods;
 pub mod rules;
 pub mod settings;
 pub mod window;
+pub mod work;
 
 pub use engine::mip_edit::{
     add, levels_to_add, levels_to_drop, replace, resize, Alpha, Content, Refused,
