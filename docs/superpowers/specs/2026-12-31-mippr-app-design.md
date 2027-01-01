@@ -130,7 +130,7 @@ The author's mips are compressed as they are, or the rebuilt ones with *Rebuild 
 
 Worst BC7 file with Fast: -2.35 dB. BC1 and BC3 have no separate Max. Measured by SDC Main (Tessalith, `docs/superpowers/plans/2027-01-01-mip-edit-timing.md`), PSNR only; nobody has compared pictures.
 
-Open, for the owner: which one is preselected, and whether the main window shows the setting or only the toml.
+*Fast* is preselected, and the main window shows the setting (owner, relayed by SDC Main, 2027-01-01).
 
 **Several files at once:** the run works on about 4 to 6 textures at a time, with a limit on memory (six at once needed about 2.4 GB). `threads` in the toml stays the limit on cores.
 
