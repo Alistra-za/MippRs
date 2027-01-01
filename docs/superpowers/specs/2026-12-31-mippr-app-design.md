@@ -1,0 +1,207 @@
+# MippRs, the app: design
+
+Status: approved by the owner, 2026-12-31. Mockup to click through: [2026-12-31-mippr-window.html](2026-12-31-mippr-window.html).
+"Call" marks a choice made by the designer; everything else was decided by the owner.
+
+## What and why
+A small Windows app for people who **use** Skyrim SE/AE mods. It makes missing mipmaps, can shrink textures, and can compress uncompressed ones, without re-encoding what it does not have to. Other tools re-encode whole textures to shrink them, or know a texture only by its file name.
+
+Its users do not know what an RMAOS or a texture slot is. So the app never asks what a texture is: a mesh scan finds out. Making mipmaps is the main job and the default.
+
+**Goals**
+- Pick the mods, press Start, get one output mod.
+- Right results without a question: a texture the app is unsure about is left alone in the way that could harm it.
+- Few settings in the window; path, type and single-texture exceptions in one Rules window; technical settings in `mippr.toml`.
+
+**Not in it:** larger top mips, AI upscaling, sharpening, other games, a command line, mod lists outside Mod Organizer 2 in the first version (Tessalith's folder scan reads no BSAs or plugins yet), encoding for one GPU brand (measured gain 0.02 dB on real textures).
+
+**It has failed if** it changes an original file, breaks a texture silently, fills the disk with copies that bring nothing, or needs a manual.
+
+## Approach
+| Way | For | Against |
+|---|---|---|
+| **Texture work in Tessalith's crates, MippRs a window that calls them (chosen)** | one copy of the code, already the owner's ruling for resize, add and replace | waits for additions in Tessalith |
+| The window runs `sdc.exe` | loose coupling | ships a second program, results through text, slow start per call |
+| Texture code in MippRs | no waiting | two copies to keep right |
+
+MippRs pins a Tessalith commit, as now. Changes in Tessalith are made by its own team from the list under "Needed from Tessalith".
+
+## Parts of MippRs
+| Part | Does | Uses |
+|---|---|---|
+| `settings` | reads, checks and writes `mippr.toml`; presets | |
+| `facts` | type, kind and alpha use of every winning texture | `modscan`, `pgpsim`, `engine::shader` |
+| `rules` | facts + settings → the edits for one texture. Pure, no files | |
+| `work` | reads a texture (loose or BSA), runs the edits, writes, records | `vfs`, `engine`, `texcore` |
+| `report` | counts, reasons, the report file | |
+| `window` | the two windows; starts and cancels a run on a worker thread | `eframe` 0.37 |
+
+`rules` and `facts` are libraries with tests and no window.
+
+## A run
+1. **Scan.** `modscan` reads the MO2 profile into MippRs' own database, `%LOCALAPPDATA%\MippRs\scan.db`. It is never Tessalith's file, because another schema version forces a rescan. Unchanged meshes are reused. The output mod is left out of the scan, so a second run always starts from the originals. Meshes count as the game loads them: PGPatcher's output, not its source meshes.
+2. **Facts.** Every winning `.dds` gets a type, a kind and its alpha use.
+3. **Plan.** `rules` decides per texture. Nothing to do means no file.
+4. **Space check.** The run stops before writing if the output drive lacks the planned bytes plus 2 GB. (Call)
+5. **Write.** Straight away. With `summary_first = true` a list of the planned changes is shown first and single textures can be unticked.
+6. **Report.** Files changed, size before and after, and per reason what was skipped.
+
+Start becomes Cancel while it runs, with phase, count and a bar. Cancel finishes the files in work, keeps what is written and says so. The next run goes on from there.
+
+MO2 or the game running is fine. Started from inside MO2, where the mods appear merged into the game folder, the app says to start it on its own and does nothing. (Call) If PGPatcher is running the app waits and says so, because its output is half written. (Call)
+
+## What a texture is
+Types come from the winning meshes first, then winning plugin texture sets and other plugin records, then PBR JSON files (PGPatcher's `PBRNifPatcher` and Community Shaders' `PBRTextureSets` and `PBRMaterialObjects`). The file name only settles the type of a texture that something names without saying its slot.
+
+| Type | Textures | New mips made as |
+|---|---|---|
+| Colour | slot 1 diffuse; effect shader source; the `_i` inner layer of multilayer parallax | colour, by alpha use |
+| Normal maps | slot 2, tangent or model space | normal or model-space normal |
+| Shine and glow | specular, environment mask, glow, `_sk` and other light-through maps, PBR glow | glow, `_sk` and light-through maps: colour with `Data`; specular and masks: stored data |
+| Parallax | height maps, PBR displacement too | stored data |
+| Cubemaps | environment cubes | none yet |
+| Complex material | an environment mask that Tessalith's rules recognise as complex material | stored data |
+| PBR colour, PBR normal, RMAOS | slots 1, 2, 6 of a True PBR shape | colour, normal, stored data |
+| Feature 1 | PBR slot 7: coat normal and roughness, or fuzz | coat: normal, with roughness kept in alpha; fuzz: colour with `Data` |
+| Feature 2 | PBR slot 8: subsurface or coat colour | colour with `Data` |
+
+- A texture used in several types counts as the type of its lowest slot for rules, takes the larger of the sizes, and its mips are left alone, missing ones too. (Call)
+- **Used but unclear:** sized as Colour, mips untouched, never compressed. (Call for compression)
+- **Named by nothing:** left alone and counted, whatever its file name says; face data is the exception, see below. If the game never loads it, a smaller copy only costs disk space.
+- PBR means the shape has the True PBR flag, a PBR JSON names the texture, or it lies under `textures\pbr\`. A texture used by both a PBR and a standard shape counts as PBR.
+
+**Kinds**, for rules:
+| Kind | Is |
+|---|---|
+| Mountains | every texture on a mesh under `landscape\mountains\`, also in DLC folders |
+| Skin | textures of shapes with a skin or face shader, and of skin texture sets in plugins |
+| Dragons | textures on meshes of the dragon folders, Alduin, Paarthurnax, Odahviing, Durnehviir and the undead dragon |
+| Armour and clothes | textures on meshes of armour records |
+| Weapons | textures on meshes of weapon and ammunition records |
+| Buildings and dungeons | textures on meshes under `architecture\` and `dungeons\` |
+| Clutter and furniture | textures on meshes of misc item, container and furniture records, and under `clutter\` and `furniture\` |
+| Hair | textures of shapes with the hair shader, and of hair head parts |
+| Landscape | textures of landscape texture records |
+| Grass | the textures of meshes that grass records name |
+| Menus, sky, LOD, gradients | `interface`, `sky`, `terrain`, LOD and DynDOLOD folders, `effects\gradients`, effect shader palettes |
+
+Records are used where they exist, because many mods keep their meshes in folders of their own. A PGPatcher duplicate under `_pgpatcher_dups` counts as its source's path. Armour and clothes to Grass can be chosen in rules and have no built-in rule. Kinds may overlap; the rule order decides. (Call)
+
+**Face data is not looked at:** everything under `textures\actors\character\facegendata\` is taken as a face tint, typed Colour, without a scan or a check of who uses it. Only the folder is listed.
+
+**Complex grass** is one texture with the colour in its top half and a normal map in its bottom half. Ordinary mips would mix the halves and treat the normals as colour. So only colour textures of kind Grass whose height is twice their width are opened and tested, with Tessalith's own test; no other texture is checked. A texture that passes gets no new or rebuilt mips until Tessalith can make them, and is listed. Shrinking it by dropping stored mips is fine, because both halves halve alike. Compression with stored mips is fine too.
+
+**Alpha use**, for colour mips: a blend property gives `Blend`; an alpha test gives `Cutout` with the largest threshold of the shapes, also when a shape does both; otherwise `Data`, so a mask or gloss in alpha is kept. `Opaque` is never chosen. (Call)
+
+## The edits
+Order: make mips, then resize, then compress. Each part has its own switch. Kept mips stay byte for byte unless the texture is compressed.
+
+**Mips.** *Add missing* or *Rebuild all*.
+- A chain counts as complete when its smallest mip is 4 pixels or less on the long side. Stopping one or two levels early is common and harmless, and would otherwise copy thousands of files for nothing. `complete_at` in the toml. (Call)
+- Colour in linear light, normals renormalised, the rest as stored data.
+- *Bake normals into roughness* (default on): new mips of an RMAOS or a complex material get rougher where the normal map of the same set is bumpy. Needs a matching normal; without one the mips are made plain.
+- *Fill colour behind transparency* (default on): colour under fully transparent pixels of new mips is filled from the visible neighbours, for `Blend` and `Cutout`.
+- Cubemaps get no new mips until Tessalith can make them; they are listed.
+
+**Resize.** Max and min per type.
+- *Max* limits the long side: No limit, 8192 to 256, half or quarter of its own size, same as or half of the colour texture of its set (after that one's resize; the largest if there are several). No colour found: the size stays.
+- *Min* protects the short side: a level is dropped only while the new short side stays at or above it. 4096x256 with min 256 stays as it is.
+- Sizes only go down, by whole mip levels, and block formats keep sides that are multiples of 4.
+- With mipmaps off, only sizes the file holds are used; others are listed. With mipmaps on, missing levels are made first, so such a file can shrink too.
+
+**Compression** of uncompressed files only.
+| From | To |
+|---|---|
+| RGBA8, BGRA8, BGRX8, RGB8 | BC7 |
+| RG8 | BC5 |
+| R8, L8 | BC4 (half of BC5 at the same quality; the owner first said BC5) |
+| L16, A8L8, float formats | stay |
+
+The author's mips are compressed as they are, or the rebuilt ones with *Rebuild all*. An sRGB tag is kept. Cubemaps are compressed face by face. Left alone: gradients, files with a long side of 64 or less, and sides that are not multiples of 4. (Call for the last two)
+
+## Settings
+**Main window**, as in the mockup.
+
+| Preset | Mipmaps | Compress | Resize |
+|---|---|---|---|
+| **Make mipmaps** (default) | add missing | off | off |
+| Make mipmaps and compress textures | add missing | on | off |
+| Resize: Quality, Balanced, Performance | off | off | on |
+| Custom | any change to mips, compression or resize turns the preset into this | | |
+
+The two Include switches and the folders belong to no preset: changing them keeps the preset, and a preset leaves them as they are. *Restore defaults* resets the main window except the folders.
+
+Starting sizes (calls, easy to change):
+| Type | Quality | Balanced | Performance |
+|---|---|---|---|
+| Colour, normal, PBR colour, PBR normal | 4096 | 2048 | 1024 |
+| Shine and glow | 2048 | 1024 | 512 |
+| Parallax, complex material | 2048 | 1024 | 512 |
+| Cubemaps | 1024 | 512 | 256 |
+| RMAOS, Feature 1, Feature 2 | 2048 | half of colour | half of colour |
+
+Min is 256 everywhere, 128 for cubemaps.
+
+- **Include True PBR textures** off: PBR textures are not touched by anything, rules included, and their rows disappear.
+- **Include complex material textures** off: the same for the complex `_m` only; the colour and normal beside it are ordinary textures.
+- Both off: *Bake normals* disappears, here and in the rules.
+- A switched-off part is greyed but still editable.
+
+**Rules window.** Rules are shown and applied in three groups: single textures, then mesh and texture paths (equal), then kinds. Within a group the first rule that fits wins. The main window does the rest. A group without rules is not shown, no heading or placeholder.
+- A rule matches by kind, texture path, mesh path or single texture. Paths are globs, upper and lower case the same, `\` and `/` the same.
+- A new rule goes on top of its group. Rules can be moved within their group and removed. Changing what a rule matches by moves it to that group. (Call)
+- It can have a display name and a note. The list shows the name, or what the rule matches when there is none; the note shows as its tooltip. Both are free text and change nothing else.
+- It holds one line per type, or "All types", with *+ Add type*. A line has max, min, mips (leave, add missing, rebuild), bake, fill and compression. Bake, fill and compression offer only Default and Off, since a rule cannot switch on what the main window has off. Every field starts at **Default**, which follows the main window.
+- A rule without a line for the texture's type does not fit it, so a later rule can. A line for the exact type beats "All types" in the same rule. (Call)
+- Lines of a part that is off in the main window are greyed, editable, marked "(off)" and have no effect.
+
+Built-in rules, which the user can change or remove. *Restore built-in rules* in this window brings them back and keeps the user's own:
+| Rule | Sizes max / min | Other |
+|---|---|---|
+| Mountains | 4096 / 4096 | |
+| Skin | colour and normal 4096 / 4096, shine half of colour / 1024 | PBR skin the same |
+| Face tints, a texture path rule for `textures/actors/character/facegendata/**` | 1024 / 256 | |
+| Dragons | 4096 / 4096 | |
+| Menus, sky, LOD, gradients | no limit | no mips, no compression |
+
+**`mippr.toml`** lies beside the exe and holds everything the window shows, plus: `summary_first`, `complete_at`, `compress_min_side`, `include_bsa`, `threads`. The window writes it on Start and on close, keeping comments. A mistake in it is shown with its line, and the run does not start. (Call)
+
+## Files and safety
+- Originals are never opened for writing. Output goes only to the chosen output folder, by default `MippRs_Output` in the MO2 mods folder, under the same `textures\...` path.
+- Textures in BSAs are included; their results are written as loose files, which win over BSAs. `include_bsa = false` turns it off. (Call)
+- A record in the output folder holds, per file, the hash written, the source's path, size and date, and the edits. A file there that the record does not know is never overwritten or deleted; it is listed. Writing goes through `engine::publish`.
+- **The output always matches the window.** If a run would remove the work of a part that the last run had on, the app asks first, for example: "This removes the mipmaps from your last run. Keep them too?" Keeping switches that part on again.
+- A second run writes only what changed, and removes its own files whose source is gone or needs no edit any more. A source that cannot be read, such as a missing drive or a damaged BSA, is not gone: its file stays and is listed.
+- An output folder belongs to one MO2 profile. With another profile the app asks for another folder. (Call)
+- Each result is read back before it is published: header valid, kept mips equal to the source, chain as planned. A texture that fails is skipped and listed; the run goes on.
+- At the end the app says to enable the output mod and put it last, and to run MippRs after PGPatcher and other texture tools.
+
+## Look
+One window of about 760 x 720, not maximisable, in the layout of PGPatcher's launcher. Tessalith's dark colours and its egui spacing; the light theme follows the system as in Tessalith. All controls work by keyboard and have names for screen readers. Every type and switch has a tooltip of one plain sentence.
+
+## Needed from Tessalith
+1. Compress a finished DDS: every stored level, 2D and cube, to BC7, BC5 or BC4.
+2. `add` and `replace`: a switch for the fill behind transparency.
+3. `add` and `replace`: bake a given normal map into the roughness of an RMAOS or the gloss of a complex material.
+4. `modscan`: one query that returns all winning textures with slot, shader type, flags, alpha and mesh path, on the meshes the game loads; texture names from other plugin records; a scan that leaves one mod out.
+5. The reader for the PBR JSON files, now inside the GUI crate, as a library.
+6. Cube support in `add` and `replace` (later; nothing waits for it).
+7. Complex grass: its test as a public call on a finished DDS, and `add` and `replace` that build each half on its own (the building part later; nothing waits for it).
+
+1 to 3 extend `engine::mip_edit`; 4 and 5 belong to the team that owns `modscan` and the GUI's mesh view. MippRs' `settings`, `rules` and both windows do not wait for any of them.
+
+## Order of work
+1. `settings`, `rules` and the two windows, with made-up facts.
+2. `facts` and the run that makes mipmaps and resizes, once items 4 and 5 are in Tessalith. First version to try on a real mod list.
+3. Compression, fill and bake as Tessalith delivers them. Until then the window does not show them.
+
+## How we know it is right
+- `rules`: table tests for every sentence about max, min, relative sizes, rule order, switches and presets.
+- `facts`: small generated meshes and plugins for every type and kind.
+- `work`: generated textures in temporary folders: originals unchanged, foreign files kept, second run writes nothing, cancel and continue, full disk.
+- Windows: kittest for presets turning to Custom, greying, hiding, keyboard use.
+- A read-only trial on a real mod list with counts per type and reason, then a look in the game near, far and at a menu.
+- No game or mod files in the repository.
+
+## Left to the builder
+File and module names, database queries, the record's format, number of threads, wording of tooltips and reasons.

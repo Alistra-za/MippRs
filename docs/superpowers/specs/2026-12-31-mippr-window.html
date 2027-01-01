@@ -1,0 +1,78 @@
+<!DOCTYPE html><html lang="en"><meta charset="utf-8"><title>MippRs mockup</title><body style="background:#101010;font-family:Segoe UI,sans-serif;margin:16px auto;max-width:720px"><style>
+.mw{background:#1b1b1b;color:#b4b4b4;border:1px solid #3c3c3c;border-radius:8px;font-size:13px;line-height:1.35;overflow:hidden;margin-bottom:16px}
+.mw *{box-sizing:border-box}
+.mw .bar{display:flex;justify-content:space-between;padding:8px 12px;border-bottom:1px solid #3c3c3c;color:#f0f0f0}
+.mw .cols{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:12px;padding:12px}
+.mw fieldset{border:1px solid #3c3c3c;border-radius:2px;margin:0 0 10px;padding:6px 10px 10px;min-width:0}
+.mw legend{color:#f0f0f0;padding:0 4px;font-size:13px}
+.mw label{display:flex;align-items:center;gap:7px;padding:3px 0;font-size:13px;color:#b4b4b4}
+.mw input[type=checkbox],.mw input[type=radio]{accent-color:#3a9cc0;width:15px;height:15px;margin:0;flex:none}
+.mw input[type=text]{background:#0a0a0a;color:#dcdcdc;border:1px solid #3c3c3c;border-radius:2px;height:26px;font-size:12px;padding:0 6px;flex:1;min-width:0;width:100%}
+.mw select,.mw button{background:#3c3c3c;color:#dcdcdc;border:1px solid #3c3c3c;border-radius:2px;height:26px;font-size:12px;padding:0 6px}
+.mw select{width:100%;min-width:0}
+.mw button:hover{background:#464646;border-color:#969696}
+.mw .row{display:flex;gap:6px;align-items:center;margin-top:4px}
+.mw .sz{display:grid;grid-template-columns:minmax(0,1fr) 112px 66px;gap:5px 8px;align-items:center}
+.mw .ln{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1.25fr) 76px minmax(0,1fr) 76px 76px 76px 24px;gap:4px;margin-bottom:5px;align-items:center}
+.mw .dim{color:#8c8c8c;font-size:12px}
+.mw .ru{display:flex;flex-wrap:wrap;gap:6px}
+.mw .ru button[aria-pressed=true]{background:#005c80;border-color:#005c80;color:#fff}
+.mw .start{width:100%;height:38px;background:#005c80;border-color:#005c80;color:#fff;font-size:15px;font-weight:500}
+.mw .sz>span{white-space:nowrap}@media(max-width:640px){.mw .cols{grid-template-columns:minmax(0,1fr)}}</style>
+
+<div class="mw" id="m1"><div class="bar"><span>MippRs</span>&times;</div>
+<div style="display:flex;gap:10px;align-items:center;padding:12px 12px 0"><span style="color:#f0f0f0">Preset</span><select id="pr" aria-label="Preset" style="flex:1"><option>Make mipmaps</option><option>Make mipmaps and compress textures</option><option>Resize: Quality</option><option>Resize: Balanced</option><option>Resize: Performance</option><option>Custom</option></select></div><div class="cols"><div>
+<fieldset><legend>Mods and output</legend>
+<div class="row"><input type="text" aria-label="Mod Organizer folder" value="C:\MO2" readonly><button type="button">Browse</button></div>
+<div class="row"><select aria-label="Profile"><option>Profile: Default</option></select></div>
+<div class="row"><input type="text" aria-label="Output mod" value="C:\MO2\mods\MippRs_Output" readonly><button type="button">Browse</button></div></fieldset>
+<fieldset><legend>Resize</legend><label><input type="checkbox" id="rz">Resize textures</label><div id="szs">
+
+<div class="sz dim" style="margin-bottom:4px"><span>Type</span><span>Max</span><span>Min</span></div><div class="sz" id="std"></div>
+<div class="sz" id="cb" style="margin-top:5px"></div><div class="sz" id="pb" style="margin-top:10px"></div>
+</div></fieldset></div><div>
+
+<fieldset><legend>Textures</legend><label><input type="checkbox" id="pbr" checked>Include True PBR textures</label><label><input type="checkbox" id="cm" checked>Include complex material textures</label></fieldset>
+<fieldset><legend>Mips</legend>
+<label><input type="checkbox" id="mk" checked>Make mipmaps</label><div id="mb" style="padding-left:22px"><label><input type="radio" name="mm" id="ma" checked>Add missing</label><label><input type="radio" name="mm" id="mr">Rebuild all</label><label id="bk"><input type="checkbox" id="bm" checked>Bake normals into roughness</label><label><input type="checkbox" id="fm" checked>Fill colour behind transparency</label></div></fieldset>
+<fieldset><legend>Compression</legend><label><input type="checkbox" id="cp">Compress uncompressed textures</label></fieldset>
+<fieldset><legend>Rules</legend><div class="dim" style="margin-bottom:6px">Exceptions for sizes, mips and compression</div><div class="row"><button type="button" style="flex:1">Edit rules (5)</button></div></fieldset>
+<div class="row" style="margin-bottom:10px"><button type="button" style="flex:1">Restore defaults</button><button type="button" style="flex:1">mippr.toml</button></div>
+<button type="button" class="start">Start</button></div></div></div>
+<div class="mw" id="m2"><div class="bar"><span>Rules</span>&times;</div><div style="padding:12px">
+<div class="dim" style="margin-bottom:8px">Exceptions for sizes, mips and compression. Single textures win over paths, paths over kinds. Within a group the first fit wins. Default follows the main window.</div>
+<div class="ru" id="ru"></div>
+<fieldset style="margin-top:12px"><legend id="lg">Rule</legend>
+<div class="row" style="margin-bottom:10px"><select id="by" aria-label="Match by" style="width:140px"><option>Kind of thing</option><option>Texture path</option><option>Mesh path</option><option>Single texture</option></select><select id="ks" aria-label="Kind of thing"><option>Mountains</option><option>Skin</option><option>Dragons</option><option>Armour and clothes</option><option>Weapons</option><option>Buildings and dungeons</option><option>Clutter and furniture</option><option>Hair</option><option>Landscape</option><option>Grass</option><option>Menus, sky, LOD, gradients</option></select><input type="text" id="wh" aria-label="Applies to" data-share-edit="rule_v3_applies_to"></div>
+<div class="row" style="margin-bottom:10px"><input type="text" id="nm" aria-label="Display name" style="flex:0 0 200px;width:200px"><input type="text" id="nt" aria-label="Note" placeholder="Note"></div><div class="ln" style="color:#f0f0f0;margin-bottom:0"><span></span><span style="grid-column:span 2;border-bottom:1px solid #3c3c3c" id="hr">Resize</span><span id="hm" style="grid-column:span 3;border-bottom:1px solid #3c3c3c">Mips</span><span style="grid-column:span 2;border-bottom:1px solid #3c3c3c" id="hc">Compression</span></div><div class="ln dim"><span>Type</span><span>Max</span><span>Min</span><span>Build</span><span class="bkc">Bake</span><span>Fill</span><span>Use</span><span></span></div>
+<div id="ls"></div><button type="button" id="plus">+ Add type</button><div class="row" style="margin-top:12px"><button type="button" id="up">Move up</button><button type="button" id="dn">Move down</button><button type="button" id="rm">Remove rule</button><span style="flex:1"></span><button type="button">Restore built-in rules</button></div></fieldset>
+</div></div>
+<script>
+(function(){
+var $=function(i){return document.getElementById(i)},T=['Colour','Normal maps','Shine and glow','Parallax','Cubemaps'],P=['PBR colour','PBR normal','RMAOS','Feature 1','Feature 2'];
+var MX=['No limit','8192','4096','2048','1024','512','256','Half its own size','Quarter of own size','Same as colour','Half of colour'],MN=['4096','2048','1024','512','256','128'];
+function sel(o,v,lab,f){var s=document.createElement('select');s.setAttribute('aria-label',lab);o.forEach(function(x){var e=document.createElement('option');e.textContent=x;s.appendChild(e)});s.value=v;if(f)s.onchange=function(){f(s.value)};return s}
+function rows(h,n,v){n.forEach(function(t,i){var s=document.createElement('span');s.textContent=t;h.appendChild(s);h.appendChild(sel(MX,v[i],t+' max'));h.appendChild(sel(MN,v[i]==='512'?'128':'256',t+' min'))})}
+rows($('std'),T,['2048','2048','1024','1024','512']);rows($('cb'),['Complex material'],['1024']);rows($('pb'),P,['2048','2048','Half of colour','Half of colour','Half of colour']);
+var AM='Default',L=function(t,x,n,m,c){return{t:t,x:x,n:n,m:m||AM,c:c||AM,k:AM,f:AM}};
+var d=[{b:'Kind of thing',w:'Mountains',l:[L('All types','4096','4096')]},{b:'Kind of thing',w:'Skin',l:[L('Colour','4096','4096'),L('Normal maps','4096','4096'),L('Shine and glow','Half of colour','1024')]},{b:'Texture path',w:'textures/actors/character/facegendata/**',nm:'Face tints',nt:'Soft colour only, 1024 is plenty.',l:[L('All types','1024','256')]},{b:'Kind of thing',w:'Dragons',l:[L('All types','4096','4096')]},{b:'Kind of thing',w:'Menus, sky, LOD, gradients',l:[L('All types','No limit',AM,'Leave','Off')]}],k=1;
+var GN=['Single textures','Mesh and texture paths','Kinds of things'];function lv(q){return q.b==='Single texture'?0:q.b==='Kind of thing'?2:1}
+function draw(){var cur=d[k];d=d.map(function(q,i){return[q,i]}).sort(function(a,b){return lv(a[0])-lv(b[0])||a[1]-b[1]}).map(function(a){return a[0]});k=d.indexOf(cur);var r=$('ru'),gl=-1;r.textContent='';d.forEach(function(q,i){if(lv(q)!==gl){gl=lv(q);var t=document.createElement('div');t.className='dim';t.style.cssText='width:100%;margin-top:'+(i?6:0)+'px';t.textContent=GN[gl];r.appendChild(t)}var b=document.createElement('button');b.type='button';b.textContent=q.nm||q.w||'New rule';b.title=q.nt||'';b.setAttribute('aria-pressed',i===k);b.onclick=function(){k=i;draw()};r.appendChild(b)});
+var n=document.createElement('button');n.type='button';n.textContent='+ New rule';n.onclick=function(){d.unshift({b:'Texture path',w:'',l:[L('All types',AM,AM)]});k=0;draw()};n.style.marginLeft='auto';r.appendChild(n);
+var c=d[k];$('lg').textContent=c.nm||c.w||'New rule';if($('nm').value!==(c.nm||''))$('nm').value=c.nm||'';$('nm').placeholder=c.w||'New rule';if($('nt').value!==(c.nt||''))$('nt').value=c.nt||'';$('by').value=c.b;var kt=c.b==='Kind of thing';$('wh').style.display=kt?'none':'';$('ks').style.display=kt?'':'none';if(kt)$('ks').value=c.w;else if($('wh').value!==c.w)$('wh').value=c.w;var h=$('ls');h.textContent='';
+c.l.forEach(function(x,i){var e=document.createElement('div');e.className='ln';e.appendChild(sel(['All types'].concat(T,['Complex material'],P),x.t,'Type',function(v){x.t=v}));e.appendChild(sel([AM].concat(MX),x.x,'Max size',function(v){x.x=v}));e.appendChild(sel([AM].concat(MN),x.n,'Min size',function(v){x.n=v}));e.appendChild(sel([AM,'Leave','Add missing','Rebuild'],x.m,'Mips',function(v){x.m=v}));[['k','Bake normals into roughness'],['f','Fill colour behind transparency']].forEach(function(a){e.appendChild(sel([AM,'Off'],x[a[0]],a[1],function(v){x[a[0]]=v}))});e.appendChild(sel([AM,'Off'],x.c,'Compress',function(v){x.c=v}));
+var z=document.createElement('button');z.type='button';z.setAttribute('aria-label','Remove this type');z.innerHTML='&times;';z.onclick=function(){if(c.l.length>1){c.l.splice(i,1);draw()}};e.appendChild(z);h.appendChild(e)});gray()}
+function gray(){var R=$('rz').checked,M=$('mk').checked,C=$('cp').checked,B=$('pbr').checked||$('cm').checked,g=function(e,on){e.style.opacity=on?1:.4};
+$('pb').style.display=$('pbr').checked?'':'none';$('cb').style.display=$('cm').checked?'':'none';$('bk').style.display=B?'':'none';g($('szs'),R);g($('mb'),M);
+$('hr').textContent=R?'Resize':'Resize (off)';$('hm').textContent=M?'Mips':'Mips (off)';$('hc').textContent=C?'Compression':'Compress (off)';document.querySelector('.bkc').style.display=B?'':'none';$('hm').style.gridColumn='span '+(B?3:2);$('m2').querySelectorAll('.ln').forEach(function(l){l.style.gridTemplateColumns=B?'':'minmax(0,1.2fr) minmax(0,1.25fr) 76px minmax(0,1fr) 76px 76px 24px'});g($('hr'),R);g($('hm'),M);g($('hc'),C);
+[].forEach.call($('ls').children,function(e){[1,2].forEach(function(i){g(e.children[i],R)});[3,4,5].forEach(function(i){g(e.children[i],M&&(i!==4||$('bm').checked)&&(i!==5||$('fm').checked))});e.children[4].style.display=B?'':'none';g(e.children[6],C)})}
+$('plus').onclick=function(){var u=d[k].l.map(function(x){return x.t}),f=T.concat(['Complex material'],P).filter(function(t){return u.indexOf(t)<0})[0]||'Colour';d[k].l.push(L(f,AM,AM));draw()};
+function mv(n){var j=k+n;if(j<0||j>=d.length||lv(d[j])!==lv(d[k]))return;var t=d[k];d[k]=d[j];d[j]=t;k=j;draw()}$('up').onclick=function(){mv(-1)};$('dn').onclick=function(){mv(1)};$('rm').onclick=function(){if(d.length>1){d.splice(k,1);k=Math.min(k,d.length-1);draw()}};
+$('by').onchange=function(){d[k].b=this.value;d[k].w=this.value==='Kind of thing'?'Mountains':'';draw()};$('ks').onchange=function(){d[k].w=this.value;draw()};$('nm').oninput=function(){d[k].nm=this.value;draw()};$('nt').oninput=function(){d[k].nt=this.value};$('wh').oninput=function(){d[k].w=this.value;draw()};
+var busy=0,SZ={Quality:['4096','4096','2048','2048','1024','2048','4096','4096','2048','2048','2048'],Balanced:['2048','2048','1024','1024','512','1024','2048','2048','Half of colour','Half of colour','Half of colour'],Performance:['1024','1024','512','512','256','512','1024','1024','Half of colour','Half of colour','Half of colour']};
+function preset(){var v=$('pr').value;if(v==='Custom')return;busy=1;var z=v.split(': ')[1];$('rz').checked=!!z;$('mk').checked=!z;$('cp').checked=/compress/.test(v);$('ma').checked=true;if(z){var s=$('szs').querySelectorAll('select[aria-label$=max]');SZ[z].forEach(function(x,i){s[i].value=x})}busy=0;gray()}
+$('pr').onchange=preset;
+$('m1').addEventListener('change',function(e){if(e.target.id==='pr')return;if(['pbr','cm'].indexOf(e.target.id)<0&&e.target.getAttribute('aria-label')!=='Profile')$('pr').value='Custom';gray()});
+draw();
+})();
+</script></body></html>
