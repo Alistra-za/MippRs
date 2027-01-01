@@ -136,7 +136,8 @@ Starting sizes (calls, easy to change):
 |---|---|---|---|
 | Colour, normal, PBR colour, PBR normal | 4096 | 2048 | 1024 |
 | Shine and glow | 2048 | 1024 | 512 |
-| Parallax, complex material | 2048 | 1024 | 512 |
+| Parallax (owner) | quarter of colour | quarter of colour | quarter of colour |
+| Complex material | 2048 | 1024 | 512 |
 | Cubemaps | 1024 | 512 | 256 |
 | RMAOS, Feature 1, Feature 2 | 2048 | half of colour | half of colour |
 

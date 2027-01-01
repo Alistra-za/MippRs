@@ -1,5 +1,5 @@
 use mipprs::settings::*;
-use Max::{HalfOfColour, Side};
+use Max::{HalfOfColour, QuarterOfColour, Side};
 use Preset::*;
 use Type::*;
 
@@ -51,7 +51,8 @@ fn presets_match_the_table() {
         for ty in Type::ALL {
             let max = match ty {
                 Colour | Normal | PbrColour | PbrNormal => Side(colour),
-                Shine | Parallax | Complex => Side(detail),
+                Shine | Complex => Side(detail),
+                Parallax => QuarterOfColour,
                 Cubemap => Side(cube),
                 Rmaos | Feature1 | Feature2 => pbr,
             };

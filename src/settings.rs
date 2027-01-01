@@ -270,7 +270,8 @@ fn preset_sizes(preset: Preset) -> BTreeMap<Type, Sizes> {
         .map(|ty| {
             let max = match ty {
                 Colour | Normal | PbrColour | PbrNormal => Max::Side(colour),
-                Shine | Parallax | Complex => Max::Side(colour / 2),
+                Shine | Complex => Max::Side(colour / 2),
+                Parallax => Max::QuarterOfColour,
                 Cubemap => Max::Side(colour / 4),
                 Rmaos | Feature1 | Feature2 if preset == Preset::Quality => Max::Side(2048),
                 Rmaos | Feature1 | Feature2 => Max::HalfOfColour,
