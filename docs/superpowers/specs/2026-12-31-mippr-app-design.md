@@ -123,16 +123,16 @@ The author's mips are compressed as they are, or the rebuilt ones with *Rebuild 
 
 | 86 real files of 1K to 4K, all mips rebuilt, 6 cores | Fast | Default | Max |
 |---|---|---|---|
-| One file at a time | 15.6 s | 22.5 s | 39.6 s |
-| Six files at once | 7.5 s | 13.8 s | 30.6 s |
+| One file at a time | 7.8 s | 14.2 s | 31.7 s |
+| Six files at once | 6.0 s | 12.7 s | 29.5 s |
 | BC7 against Max, mean | -1.08 dB | -0.29 dB | 55.2 dB |
 | BC1, BC3, BC4, BC5 against Max, mean | about -0.1 dB | 0 to -0.1 dB | |
 
-Worst BC7 file with Fast: -2.35 dB. BC1 and BC3 have no separate Max. Measured by SDC Main (Tessalith, `docs/superpowers/plans/2027-01-01-mip-edit-timing.md`), PSNR only; nobody has compared pictures.
+Worst BC7 file with Fast: -2.35 dB. BC1 and BC3 have no separate Max. Times at Tessalith `8d7e16689`. Measured by SDC Main (Tessalith, `docs/superpowers/plans/2027-01-01-mip-edit-timing.md`), PSNR only; nobody has compared pictures.
 
 The main window shows the setting. *Default* is the general default, but the preset *Make mipmaps* selects *Fast*, so a first start shows Fast (owner, relayed by SDC Main, 2027-01-01). *Make mipmaps and compress textures* selects Default. The Resize presets encode nothing and leave the setting alone; changing it there keeps the preset, in the two mipmap presets it turns the preset into Custom. (Calls)
 
-**Several files at once:** the run works on about 4 to 6 textures at a time, with a limit on memory (six at once needed about 2.4 GB). `threads` in the toml stays the limit on cores.
+**Several files at once:** the run works on 4 textures at a time (6.1 s with Fast, six gain almost nothing), with a limit on memory as `sdc mip` has it: 1 GiB by estimate, Tessalith Note XF. A texture with transparent texels under blend or cutout needs about 40 bytes per texel, the rest runs in strips. Each file is read whole when its turn comes, never the header first and the rest later. `threads` in the toml stays the limit on cores.
 
 ## Settings
 **Main window**, as in the mockup.
@@ -203,7 +203,7 @@ One window of about 760 x 720, not maximisable, in the layout of PGPatcher's lau
 5. The reader for the PBR JSON files, now inside the GUI crate, as a library.
 6. Cube support in `add` and `replace` (later; nothing waits for it).
 7. Complex grass: its test as a public call on a finished DDS, and `add` and `replace` that build each half on its own (the building part later; nothing waits for it).
-8. `add` and `replace`: an argument for the encoding quality (Fast, Default, Max); today they always use Max. SDC Main builds it and reports the commit. Item 1 should take the same argument.
+8. `add` and `replace`: an argument for the encoding quality (Fast, Default, Max). Done in `8d7e16689`: `add` and `replace` take `engine::config::Effort`. The pin moves with stage 2. Item 1 should take the same argument.
 
 1 to 3 and 8 extend `engine::mip_edit`; 4 and 5 belong to the team that owns `modscan` and the GUI's mesh view. MippRs' `settings`, `rules` and both windows do not wait for any of them.
 
