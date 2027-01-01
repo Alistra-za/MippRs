@@ -1,0 +1,341 @@
+use mipprs::facts::{Place, Probe};
+use mipprs::files::{head, Files, Heads};
+use std::fs::{self, File};
+use std::io::Write;
+use std::path::Path;
+use std::time::Duration;
+use tempfile::tempdir;
+use texcore::dds::{
+    dds_bytes, dds_bytes_cube, level_size, resolve_header, DdsDesc, Format, HeaderForm,
+};
+use vfs::bsa_write::{write_archive, Body, Entry, Layout, Tally};
+
+fn desc(format: Format, width: u32, height: u32) -> DdsDesc {
+    let srgb = format == Format::Bc7;
+    DdsDesc {
+        width,
+        height,
+        format,
+        srgb,
+        header: resolve_header(format, srgb, HeaderForm::Auto),
+    }
+}
+
+fn texture(format: Format) -> Vec<u8> {
+    dds_bytes(
+        &desc(format, 8, 4),
+        &[
+            vec![0; level_size(format, 8, 4)],
+            vec![0; level_size(format, 4, 2)],
+        ],
+    )
+    .unwrap()
+}
+
+fn loose(root: &Path) -> Place {
+    Place {
+        root: root.into(),
+        in_archive: false,
+    }
+}
+
+fn archive(root: &Path, bytes: &[u8]) -> Place {
+    let path = root.join("mod.bsa");
+    let mut tally = Tally::new(Layout {
+        embed_names: false,
+        ..Layout::TEXTURES
+    });
+    tally
+        .add(Entry {
+            name: r"Textures\Rock.DDS".into(),
+            body: Body::Stored {
+                len: bytes.len() as u32,
+            },
+        })
+        .unwrap();
+    write_archive(&mut File::create(&path).unwrap(), &tally, |_, out| {
+        out.write_all(bytes)
+    })
+    .unwrap();
+    Place {
+        root: path,
+        in_archive: true,
+    }
+}
+
+#[test]
+fn loose_and_archived_files_read_the_same() {
+    let dir = tempdir().unwrap();
+    let bytes = texture(Format::Bc1);
+    let packed = archive(dir.path(), &bytes);
+    let name = "textures/rock.dds";
+    fs::create_dir(dir.path().join("textures")).unwrap();
+    fs::write(dir.path().join(name), &bytes).unwrap();
+    let files = Files::new();
+    let a = files.read(&loose(dir.path()), name).unwrap();
+    let b = files.read(&packed, name).unwrap();
+    assert_eq!(a.bytes, bytes);
+    assert_eq!(b.bytes, bytes);
+    assert_eq!(a.stamp.size, bytes.len() as u64);
+    assert_eq!(b.stamp.size, fs::metadata(&packed.root).unwrap().len());
+    assert!(files.read(&packed, "textures/other.dds").is_err());
+}
+
+#[test]
+fn names_in_an_archive_ignore_case() {
+    let dir = tempdir().unwrap();
+    let bytes = texture(Format::Rgba8);
+    let packed = archive(dir.path(), &bytes);
+    let files = Files::new();
+    for name in [r"TEXTURES\rOcK.dds", "textures/ROCK.DDS"] {
+        assert_eq!(files.read(&packed, name).unwrap().bytes, bytes);
+    }
+}
+
+#[test]
+fn an_archive_is_indexed_once_per_stamp() {
+    let dir = tempdir().unwrap();
+    let bytes = texture(Format::Bc1);
+    let packed = archive(dir.path(), &bytes);
+    let files = Files::new();
+    let name = "textures/rock.dds";
+    let first = files.read(&packed, name).unwrap();
+    let time = fs::metadata(&packed.root).unwrap().modified().unwrap();
+    // Only a second open would parse the damaged magic number.
+    let mut file = File::options().write(true).open(&packed.root).unwrap();
+    file.write_all(b"oops").unwrap();
+    file.set_modified(time).unwrap();
+    drop(file);
+    assert_eq!(files.read(&packed, name).unwrap(), first);
+    let changed = texture(Format::Rgb8);
+    archive(dir.path(), &changed);
+    assert_eq!(files.read(&packed, name).unwrap().bytes, changed);
+    fs::write(&packed.root, b"broken").unwrap();
+    assert!(files.read(&packed, name).unwrap_err().contains("BSA"));
+}
+
+#[test]
+fn heads_say_what_the_rules_need() {
+    use Format::*;
+    for (format, name, block, compressible) in [
+        (Bc1, "Bc1 { srgb: false }", true, false),
+        (Bc7, "Bc7 { srgb: true }", true, false),
+        (Rgba8, "Bgra8 { srgb: false }", false, true),
+        (Rgb8, "Rgb8", false, true),
+        (R8, "R8", false, true),
+        (Rg8, "Rg8", false, true),
+        (L16, "R16", false, false),
+        (Rgba16f, "Rgba16f", false, false),
+    ] {
+        let h = head(&texture(format), Probe::None).unwrap();
+        assert_eq!(h.levels, [(8, 4), (4, 2)]);
+        assert_eq!(h.format, name);
+        assert_eq!((h.block, h.compressible), (block, compressible), "{name}");
+        assert!(
+            h.mips_possible && !h.cube && !h.grass && !h.complex,
+            "{name}"
+        );
+    }
+    // Tessalith writes Format::Rgba8 with BGRA masks. Swap red and blue for RGBA.
+    let mut rgba = texture(Rgba8);
+    rgba.swap(92, 94);
+    rgba.swap(100, 102);
+    let h = head(&rgba, Probe::None).unwrap();
+    assert_eq!(h.format, "Rgba8 { srgb: false }");
+    assert!(h.compressible && h.mips_possible && !h.block);
+    let cube = dds_bytes_cube(&desc(Rgba8, 4, 4), &vec![vec![0; 64]; 6]).unwrap();
+    let h = head(&cube, Probe::None).unwrap();
+    assert_eq!(h.levels, [(4, 4)]);
+    assert!(h.cube && h.compressible && !h.mips_possible);
+    let mut dxt4 = texture(Bc3);
+    dxt4[84..88].copy_from_slice(b"DXT4");
+    let h = head(&dxt4, Probe::None).unwrap();
+    assert!(h.block && !h.compressible && !h.mips_possible);
+    let full = dds_bytes(&desc(Rgba8, 1, 1), &[vec![0; 4]]).unwrap();
+    assert!(head(&full, Probe::None).unwrap().mips_possible);
+}
+
+#[test]
+fn complex_material_by_the_smallest_level() {
+    for (pixel, expected) in [
+        ([90, 60, 30, 250], true),
+        ([90, 60, 30, 251], false),
+        ([90, 93, 91, 100], false),
+        ([90, 94, 91, 100], true),
+        ([0, 0, 0, 100], true),
+        ([0, 0, 0, 4], false),
+    ] {
+        let bytes = dds_bytes(
+            &desc(Format::Rgba8, 4, 2),
+            &[vec![255; 32], pixel.repeat(2)],
+        )
+        .unwrap();
+        assert_eq!(
+            head(&bytes, Probe::Complex).unwrap().complex,
+            expected,
+            "{pixel:?}"
+        );
+        assert!(!head(&bytes, Probe::None).unwrap().complex);
+    }
+    for (pixels, expected) in [
+        ([90, 60, 30, 255, 90, 60, 30, 246], true),
+        ([90, 60, 30, 247, 90, 60, 30, 255], false),
+        ([90, 60, 30, 100, 30, 60, 90, 100], false),
+    ] {
+        let bytes = dds_bytes(&desc(Format::Rgba8, 2, 1), &[pixels.to_vec()]).unwrap();
+        assert_eq!(head(&bytes, Probe::Complex).unwrap().complex, expected);
+    }
+    assert!(!head(&texture(Format::Bc4), Probe::Complex).unwrap().complex);
+    let mut bc3 = texture(Format::Bc3);
+    let last = bc3.len() - 16;
+    bc3[last] = 100;
+    assert!(head(&bc3, Probe::Complex).unwrap().complex);
+}
+
+#[test]
+fn complex_grass_only_when_both_halves_say_so() {
+    let mut pixels = [20, 90, 10, 0].repeat(16);
+    pixels.extend([128, 128, 255, 255].repeat(16));
+    let grass = |px: &[u8]| dds_bytes(&desc(Format::Rgba8, 4, 8), &[px.to_vec()]).unwrap();
+    assert!(head(&grass(&pixels), Probe::Grass).unwrap().grass);
+    assert!(!head(&grass(&pixels), Probe::None).unwrap().grass);
+    pixels[64..68].fill(0);
+    assert!(!head(&grass(&pixels), Probe::Grass).unwrap().grass);
+    pixels[64..68].copy_from_slice(&[128, 128, 255, 255]);
+    pixels[112..116].fill(0);
+    assert!(!head(&grass(&pixels), Probe::Grass).unwrap().grass);
+}
+
+#[test]
+fn a_changed_file_is_read_again_and_an_unchanged_one_is_not() {
+    let dir = tempdir().unwrap();
+    let place = loose(dir.path());
+    let file = dir.path().join("a.dds");
+    let cache = dir.path().join("heads.json");
+    let files = Files::new();
+    let get = |heads: &Heads| heads.get(&files, &place, "a.dds", Probe::None);
+    let bytes = texture(Format::Rgba8);
+    fs::write(&file, &bytes).unwrap();
+    let time = fs::metadata(&file).unwrap().modified().unwrap();
+    let heads = Heads::open(&cache);
+    let original = get(&heads).unwrap();
+    heads.save().unwrap();
+    // A second read with the same stamp would see a broken file.
+    fs::write(&file, vec![0; bytes.len()]).unwrap();
+    let set_time = |t| {
+        File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(t)
+            .unwrap()
+    };
+    set_time(time);
+    assert_eq!(get(&heads).unwrap(), original);
+    let heads = Heads::open(&cache);
+    assert_eq!(get(&heads).unwrap(), original);
+    assert!(heads.get(&files, &place, "a.dds", Probe::Complex).is_err());
+    let mut saved: serde_json::Value = serde_json::from_slice(&fs::read(&cache).unwrap()).unwrap();
+    saved["version"] = 999.into();
+    fs::write(&cache, saved.to_string()).unwrap();
+    assert!(get(&Heads::open(&cache)).is_err());
+    set_time(time + Duration::from_secs(2));
+    assert!(get(&heads).is_err());
+    fs::write(&file, texture(Format::Rgb8)).unwrap();
+    set_time(time);
+    assert_eq!(get(&heads).unwrap().format, "Rgb8");
+    fs::remove_file(&file).unwrap();
+    assert!(get(&heads).is_err());
+}
+
+#[test]
+fn simultaneous_reads_keep_roots_and_probes_separate() {
+    let dir = tempdir().unwrap();
+    let files = Files::new();
+    let heads = Heads::open(&dir.path().join("heads.json"));
+    let time = std::time::SystemTime::now();
+    let places = [0, 100].map(|alpha| {
+        let place = loose(&dir.path().join(alpha.to_string()));
+        fs::create_dir(&place.root).unwrap();
+        let mut file = File::create(place.root.join("mask.dds")).unwrap();
+        let bytes = dds_bytes(&desc(Format::Rgba8, 1, 1), &[vec![0, 0, 0, alpha]]).unwrap();
+        file.write_all(&bytes).unwrap();
+        file.set_modified(time).unwrap();
+        place
+    });
+    let get = |i: usize, probe| {
+        heads
+            .get(&files, &places[i], "mask.dds", probe)
+            .unwrap()
+            .complex
+    };
+    std::thread::scope(|scope| {
+        for i in 0..2 {
+            for probe in [Probe::None, Probe::Complex] {
+                scope.spawn(move || get(i, probe));
+            }
+        }
+    });
+    assert!(get(1, Probe::Complex));
+    assert!(!get(1, Probe::None));
+    assert!(!get(0, Probe::Complex));
+}
+
+#[test]
+fn only_used_entries_survive_a_save() {
+    let dir = tempdir().unwrap();
+    let cache = dir.path().join("heads.json");
+    let place = loose(dir.path());
+    let files = Files::new();
+    let get = |h: &Heads, path| h.get(&files, &place, path, Probe::None).unwrap();
+    let heads = Heads::open(&cache);
+    for name in ["keep.dds", "old.dds"] {
+        fs::write(dir.path().join(name), texture(Format::Bc1)).unwrap();
+        get(&heads, name);
+    }
+    heads.save().unwrap();
+    let heads = Heads::open(&cache);
+    get(&heads, "keep.dds");
+    heads.save().unwrap();
+    let saved = fs::read_to_string(cache).unwrap();
+    assert!(saved.contains("keep.dds") && !saved.contains("old.dds"));
+}
+
+#[test]
+fn broken_files_are_errors() {
+    let mut bytes = texture(Format::Rgba8);
+    for len in [0, 100, 128 + 8 * 4 * 4 - 1, bytes.len() - 1] {
+        assert!(head(&bytes[..len], Probe::Complex).is_err());
+    }
+    bytes[16..20].copy_from_slice(&4_000_000_000u32.to_le_bytes());
+    assert!(head(&bytes, Probe::Grass).is_err());
+    let mut array = texture(Format::Bc7);
+    array.extend_from_within(148..);
+    array[140..144].copy_from_slice(&2u32.to_le_bytes());
+    let mut volume = texture(Format::Bc7);
+    volume[132..136].copy_from_slice(&4u32.to_le_bytes());
+    for bytes in [array, volume] {
+        assert_eq!(
+            head(&bytes, Probe::None).unwrap_err(),
+            "not an ordinary texture"
+        );
+    }
+}
+
+#[test]
+fn a_damaged_cache_is_ignored() {
+    let dir = tempdir().unwrap();
+    let cache = dir.path().join("heads.json");
+    fs::write(&cache, b"{").unwrap();
+    fs::write(dir.path().join("a.dds"), texture(Format::L16)).unwrap();
+    let heads = Heads::open(&cache);
+    assert_eq!(
+        heads
+            .get(&Files::new(), &loose(dir.path()), "a.dds", Probe::None)
+            .unwrap()
+            .format,
+        "R16"
+    );
+    heads.save().unwrap();
+    serde_json::from_slice::<serde_json::Value>(&fs::read(cache).unwrap()).unwrap();
+}
