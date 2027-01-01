@@ -13,6 +13,7 @@ use egui_kittest::{
     Harness,
 };
 use mipprs::config::Config;
+use mipprs::mods;
 use mipprs::settings::{built_in_rules, Kind, Line, Match, Max, Preset, RuleMips, Settings, Type};
 use mipprs::window::{look, App, Available, Runner, Screen, Status};
 
@@ -68,7 +69,7 @@ impl Runner for Fake {
 type Window = Harness<'static, App>;
 
 struct Trial {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     path: PathBuf,
     fake: Fake,
 }
@@ -78,7 +79,7 @@ impl Trial {
         let dir = tempfile::tempdir_in(".").unwrap();
         Self {
             path: dir.path().join("mippr.toml"),
-            _dir: dir,
+            dir,
             fake: Fake::default(),
         }
     }
@@ -91,7 +92,6 @@ impl Trial {
             calls.borrow_mut().opened += 1;
             Ok(())
         });
-        app.profiles = vec!["Default".into(), "Other".into()];
         app
     }
 
@@ -99,12 +99,33 @@ impl Trial {
         window(self.app(ALL))
     }
 
+    fn screen(&self, inside: bool) -> Harness<'static, Screen> {
+        let screen = Screen::open(&self.path, inside, ALL, Box::new(self.fake.clone()));
+        Harness::builder()
+            .with_size([760., 652.])
+            .with_context_setup(look::apply)
+            .build_ui_state(|ui, s: &mut Screen| s.ui(ui), screen)
+    }
+
+    fn instance(&self) -> PathBuf {
+        let root = self.dir.path().join("MO2");
+        for name in ["Default", "Other"] {
+            let dir = root.join("profiles").join(name);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("modlist.txt"), "").unwrap();
+        }
+        fs::write(
+            root.join("ModOrganizer.ini"),
+            "[General]\nselected_profile=@ByteArray(Other)",
+        )
+        .unwrap();
+        root
+    }
+
     fn ready(&self) -> App {
         let mut app = self.app(ALL);
-        let s = &mut app.config.settings;
-        s.instance = r"C:\MO2".into();
-        s.profile = "Default".into();
-        s.output = r"C:\MO2\mods\MippRs_Output".into();
+        app.choose_instance(self.instance());
+        app.config.settings.profile = "Default".into();
         app
     }
 }
@@ -120,7 +141,7 @@ fn window(app: App) -> Window {
     builder().build_ui_state(|ui, app| app.main_ui(ui), app)
 }
 
-fn click(h: &mut Window, name: &str) {
+fn click<T>(h: &mut Harness<'_, T>, name: &str) {
     h.get_by_label(name).click();
     h.run();
 }
@@ -278,7 +299,7 @@ fn start_says_what_is_missing() {
     let mut h = trial.window();
     click(&mut h, "Start");
     h.get_by_label("Choose your Mod Organizer folder first.");
-    h.state_mut().config.settings.instance = "MO2".into();
+    h.state_mut().config.settings.instance = trial.instance();
     click(&mut h, "Start");
     h.get_by_label("Choose a profile first.");
     click(&mut h, "Profile");
@@ -342,8 +363,11 @@ fn an_outside_edit_is_asked_about() {
             let mut app = trial.ready();
             app.save();
             let mut h = window(app);
-            let outside = "[mods]\ninstance = 'MO2'\nprofile = 'Outside'\noutput = 'Output'";
-            fs::write(&trial.path, outside).unwrap();
+            let outside = format!(
+                "[mods]\ninstance = '{}'\nprofile = 'Outside'\noutput = 'Output'",
+                h.state().config.settings.instance.display()
+            );
+            fs::write(&trial.path, &outside).unwrap();
             if action == "Close" {
                 assert!(!h.state_mut().close_requested());
                 h.run();
@@ -459,6 +483,9 @@ fn missing_parts_are_not_shown() {
     });
     app.config.settings.apply(Preset::MipmapsCompress);
     let mut h = window(app);
+    h.set_size(egui::vec2(760., 652.)).run();
+    assert!(h.get_by_label("Feature 2 min").rect().bottom() + 21. <= 652.);
+    assert!(h.get_by_label(READY).rect().bottom() <= 652.);
     value(&h, "Preset", "Custom");
     assert_eq!(h.state().config.settings.preset, Preset::MipmapsCompress);
     click(&mut h, "Preset");
@@ -528,18 +555,175 @@ fn fits_or_scrolls() {
 }
 
 #[test]
+fn profiles_come_from_the_instance() {
+    let trial = Trial::new();
+    let root = trial.instance();
+    fs::write(
+        root.join("ModOrganizer.ini"),
+        "\u{feff}[Settings]\nbase_directory=Data\nprofiles_directory=%BASE_DIR%/My profiles",
+    )
+    .unwrap();
+    let dir = root.join("Data/My profiles");
+    for name in ["Zulu", "alpha", "Empty", "Folder"] {
+        fs::create_dir_all(dir.join(name)).unwrap();
+    }
+    for name in ["Zulu", "alpha"] {
+        fs::write(dir.join(name).join("modlist.txt"), "").unwrap();
+    }
+    fs::create_dir(dir.join("Folder/modlist.txt")).unwrap();
+    fs::write(dir.join("File"), "").unwrap();
+    assert_eq!(mods::profiles(&root).unwrap(), ["alpha", "Zulu"]);
+}
+
+#[test]
+fn default_output_is_in_the_mods_folder() {
+    let trial = Trial::new();
+    let root = trial.instance();
+    assert_eq!(
+        mods::default_output(&root).unwrap(),
+        root.join("mods/MippRs_Output")
+    );
+    fs::write(
+        root.join("ModOrganizer.ini"),
+        "[Settings]\nbase_directory=Data\nmod_directory=My mods",
+    )
+    .unwrap();
+    assert_eq!(
+        mods::default_output(&root).unwrap(),
+        root.join("Data/My mods/MippRs_Output")
+    );
+}
+
+#[test]
+fn choosing_an_instance_uses_its_profile_and_keeps_a_chosen_output() {
+    let trial = Trial::new();
+    let root = trial.instance();
+    let mut app = trial.app(ALL);
+    app.choose_instance(root.clone());
+    assert_eq!(app.profiles, ["Default", "Other"]);
+    assert_eq!(app.config.settings.profile, "Other");
+    assert_eq!(app.config.settings.output, root.join("mods/MippRs_Output"));
+    let chosen = root.join("My output");
+    app.config.settings.output = chosen.clone();
+    fs::remove_file(root.join("profiles/Other/modlist.txt")).unwrap();
+    app.choose_instance(root);
+    assert_eq!(app.profiles, ["Default"]);
+    assert!(app.config.settings.profile.is_empty());
+    assert_eq!(app.config.settings.output, chosen);
+}
+
+#[test]
+fn a_lost_instance_or_profile_is_said() {
+    let trial = Trial::new();
+    let mut app = trial.ready();
+    let root = app.config.settings.instance.clone();
+    app.config.settings.profile = "Other".into();
+    app.save();
+    fs::remove_file(root.join("profiles/Other/modlist.txt")).unwrap();
+    let mut h = trial.screen(false);
+    let missing = "This profile was not found.";
+    h.get_by_label(missing);
+    click(&mut h, PBR);
+    h.get_by_label(missing);
+    assert_eq!(
+        h.get_by_label("Profile").value().as_deref(),
+        Some("Profile: Other")
+    );
+    click(&mut h, "Profile");
+    click(&mut h, "Profile: Default");
+    h.get_by_label(READY);
+    let list = root.join("profiles/Default/modlist.txt");
+    fs::remove_file(&list).unwrap();
+    click(&mut h, "Start");
+    h.get_by_label(missing);
+    fs::write(list, "").unwrap();
+    fs::remove_file(root.join("ModOrganizer.ini")).unwrap();
+    click(&mut h, "Start");
+    let gone = "This Mod Organizer folder was not found.";
+    h.get_by_label(gone);
+    assert!(trial.fake.0.borrow().started.is_empty());
+    let mut h = trial.screen(false);
+    h.get_by_label(gone);
+    assert_eq!(
+        h.get_by_label("Mod Organizer folder").value().as_deref(),
+        root.to_str()
+    );
+    assert_eq!(
+        h.get_by_label("Profile").value().as_deref(),
+        Some("Profile: Other")
+    );
+    trial.instance();
+    click(&mut h, "Start");
+    assert_eq!(trial.fake.0.borrow().started.len(), 1);
+}
+
+#[test]
+fn an_unreadable_instance_is_not_missing() {
+    let trial = Trial::new();
+    let mut app = trial.ready();
+    app.save();
+    let ini = app.config.settings.instance.join("ModOrganizer.ini");
+    fs::remove_file(&ini).unwrap();
+    fs::create_dir(ini).unwrap();
+    let mut h = trial.screen(false);
+    h.get_by_label_contains("Could not read ModOrganizer.ini");
+    click(&mut h, "Start");
+    h.get_by_label_contains("Could not read ModOrganizer.ini");
+    assert!(trial.fake.0.borrow().started.is_empty());
+}
+
+#[test]
+fn inside_mo2_only_the_message_is_shown() {
+    let trial = Trial::new();
+    for original in [None, Some("# untouched\r\n[mods]\r\nprofile = 'Other'")] {
+        if let Some(text) = original {
+            fs::write(&trial.path, text).unwrap();
+        }
+        let mut h = trial.screen(true);
+        h.get_by_label("Please start MippRs on its own, not from inside Mod Organizer 2.");
+        assert!(h.query_by_label("Preset").is_none());
+        assert!(h.query_by_role(Role::Button).is_none());
+        assert!(h.state_mut().close_requested());
+        if let Some(text) = original {
+            assert_eq!(fs::read(&trial.path).unwrap(), text.as_bytes());
+        } else {
+            assert!(!trial.path.try_exists().unwrap());
+        }
+    }
+}
+
+#[test]
 fn only_a_ready_screen_can_save() {
     let trial = Trial::new();
-    let open = |inside| Screen::open(&trial.path, inside, ALL, Box::new(trial.fake.clone()));
     fs::create_dir(&trial.path).unwrap();
-    assert!(matches!(open(true), Screen::InsideMo2));
-    let mut h = Harness::builder().build_ui_state(|ui, s: &mut Screen| s.ui(ui), open(false));
+    assert!(matches!(trial.screen(true).state(), Screen::InsideMo2));
+    let mut h = trial.screen(false);
     assert!(matches!(h.state(), Screen::Broken { .. }));
     assert!(h.state_mut().close_requested());
     fs::remove_dir(&trial.path).unwrap();
+    click(&mut h, "Try again");
+    assert!(matches!(h.state(), Screen::Ready(_)));
+    assert!(h.state_mut().close_requested());
+    assert!(fs::read_to_string(&trial.path)
+        .unwrap()
+        .starts_with("# MippRs settings."));
+}
+
+#[test]
+fn a_broken_config_offers_try_again_and_is_kept() {
+    let trial = Trial::new();
+    let broken = "# keep me\n[mods]\nprofile = 42";
+    fs::write(&trial.path, broken).unwrap();
+    let mut h = trial.screen(false);
+    for _ in 0..2 {
+        h.get_by_label_contains("Line 3 in mippr.toml");
+        assert!(h.query_by_label("Preset").is_none());
+        click(&mut h, "Try again");
+        assert!(h.state_mut().close_requested());
+        assert_eq!(fs::read_to_string(&trial.path).unwrap(), broken);
+    }
     fs::write(&trial.path, "[mods]\nprofile = 'Corrected'").unwrap();
-    h.get_by_label("Try again").click();
-    h.run();
+    click(&mut h, "Try again");
     let Screen::Ready(app) = h.state() else {
         panic!("did not reload")
     };

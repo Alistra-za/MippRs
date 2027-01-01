@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, vec2, Button, Color32, Response, RichText, Ui};
 
@@ -26,7 +26,7 @@ impl App {
                     if running {
                         ui.disable();
                     }
-                    mods(ui, &mut self.config.settings, &self.profiles);
+                    mods(ui, self);
                     group(ui, "Resize", |ui| resize(ui, &mut self.config.settings));
                 });
                 ui.vertical(|ui| {
@@ -85,7 +85,7 @@ impl App {
     }
 
     fn status_line(&self, ui: &mut Ui, status: Status) {
-        if let Some(message) = &self.message {
+        if let Some(message) = self.message.as_deref().or_else(|| self.mods_error()) {
             ui.colored_label(ui.visuals().error_fg_color, message);
             return;
         }
@@ -134,33 +134,38 @@ pub(super) fn group(ui: &mut Ui, title: &str, contents: impl FnOnce(&mut Ui)) {
         });
 }
 
-fn mods(ui: &mut Ui, s: &mut Settings, profiles: &[String]) {
+fn mods(ui: &mut Ui, app: &mut App) {
     group(ui, "Mods and output", |ui| {
-        folder(
+        if let Some(path) = folder(
             ui,
             "Mod Organizer folder",
-            &mut s.instance,
+            &app.config.settings.instance,
             "Choose the folder that contains ModOrganizer.ini.",
-        );
+        ) {
+            app.choose_instance(path);
+        }
+        let s = &mut app.config.settings;
         combo(
             ui,
             "Profile",
             ui.available_width(),
             &mut s.profile,
-            profiles.iter().cloned(),
+            app.profiles.iter().cloned(),
             |name| format!("Profile: {name}"),
         )
         .on_hover_text("Choose the profile whose mods you want to use.");
-        folder(
+        if let Some(path) = folder(
             ui,
             "Output mod",
-            &mut s.output,
+            &s.output,
             "Choose a folder for the new textures.",
-        );
+        ) {
+            s.output = path;
+        }
     });
 }
 
-fn folder(ui: &mut Ui, name: &str, path: &mut PathBuf, tip: &str) {
+fn folder(ui: &mut Ui, name: &str, path: &Path, tip: &str) -> Option<PathBuf> {
     ui.horizontal(|ui| {
         let width = ui.available_width() - 72. - ui.spacing().item_spacing.x;
         let text = path.to_string_lossy();
@@ -180,11 +185,11 @@ fn folder(ui: &mut Ui, name: &str, path: &mut PathBuf, tip: &str) {
             .on_hover_text(tip)
             .clicked()
         {
-            if let Some(chosen) = rfd::FileDialog::new().pick_folder() {
-                *path = chosen;
-            }
+            return rfd::FileDialog::new().pick_folder();
         }
-    });
+        None
+    })
+    .inner
 }
 
 pub(super) fn combo<T: PartialEq>(

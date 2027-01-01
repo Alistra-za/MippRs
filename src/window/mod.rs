@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use eframe::egui;
 
 use crate::config::{Config, ConfigError};
+use crate::mods;
 use crate::rules::Matcher;
 use crate::settings::Settings;
 
@@ -40,6 +41,7 @@ pub struct App {
     pub message: Option<String>,
     pub rules_open: bool,
     pub selected: usize,
+    instance_error: Option<String>,
     path_checks: egui::cache::FrameCache<Option<String>, rules_ui::PathCheck>,
     invalid_settings: Option<Box<Settings>>,
     available: Available,
@@ -65,12 +67,13 @@ enum Question {
 
 impl App {
     pub fn new(config: Config, available: Available, runner: Box<dyn Runner>) -> App {
-        Self {
+        let mut app = Self {
             config,
             profiles: Vec::new(),
             message: None,
             rules_open: false,
             selected: 0,
+            instance_error: None,
             path_checks: Default::default(),
             invalid_settings: None,
             available,
@@ -78,7 +81,56 @@ impl App {
             opener: Box::new(|| Ok(())),
             question: None,
             close_ready: false,
+        };
+        app.refresh_profiles();
+        app
+    }
+
+    pub fn choose_instance(&mut self, path: PathBuf) {
+        self.message = None;
+        self.invalid_settings = None;
+        self.config.settings.instance = path;
+        self.config.settings.profile.clear();
+        if let Some(instance) = self.refresh_profiles() {
+            let s = &mut self.config.settings;
+            s.profile = instance
+                .selected_profile()
+                .filter(|name| self.profiles.contains(name))
+                .unwrap_or_default();
+            if s.output.as_os_str().is_empty() {
+                s.output = instance.default_output();
+            }
         }
+    }
+
+    fn refresh_profiles(&mut self) -> Option<mods::Instance> {
+        let path = &self.config.settings.instance;
+        self.instance_error = None;
+        self.profiles.clear();
+        if path.as_os_str().is_empty() {
+            return None;
+        }
+        match mods::Instance::read(path).and_then(|instance| {
+            self.profiles = instance.profiles()?;
+            Ok(instance)
+        }) {
+            Ok(instance) => Some(instance),
+            Err(error) => {
+                self.instance_error = Some(error);
+                None
+            }
+        }
+    }
+
+    fn mods_error(&self) -> Option<&str> {
+        let s = &self.config.settings;
+        if let Some(error) = &self.instance_error {
+            return Some(error);
+        }
+        (!s.instance.as_os_str().is_empty()
+            && !s.profile.is_empty()
+            && !self.profiles.contains(&s.profile))
+        .then_some("This profile was not found.")
     }
 
     pub fn set_opener(&mut self, opener: impl FnMut() -> Result<(), String> + 'static) {
@@ -86,6 +138,11 @@ impl App {
     }
 
     fn start(&mut self) {
+        self.refresh_profiles();
+        if self.mods_error().is_some() {
+            self.message = None;
+            return;
+        }
         let s = &self.config.settings;
         self.message = if s.instance.as_os_str().is_empty() {
             Some("Choose your Mod Organizer folder first.".into())
@@ -165,6 +222,7 @@ impl App {
                         let result = self.config.reload();
                         if result.is_ok() {
                             self.selected = 0;
+                            self.refresh_profiles();
                         }
                         let next = match action {
                             AfterSave::Start => AfterSave::Nothing,
