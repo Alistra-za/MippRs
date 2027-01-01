@@ -130,19 +130,19 @@ The author's mips are compressed as they are, or the rebuilt ones with *Rebuild 
 
 Worst BC7 file with Fast: -2.35 dB. BC1 and BC3 have no separate Max. Measured by SDC Main (Tessalith, `docs/superpowers/plans/2027-01-01-mip-edit-timing.md`), PSNR only; nobody has compared pictures.
 
-*Fast* is preselected, and the main window shows the setting (owner, relayed by SDC Main, 2027-01-01).
+The main window shows the setting. *Default* is the general default, but the preset *Make mipmaps* selects *Fast*, so a first start shows Fast (owner, relayed by SDC Main, 2027-01-01). *Make mipmaps and compress textures* selects Default. The Resize presets encode nothing and leave the setting alone; changing it there keeps the preset, in the two mipmap presets it turns the preset into Custom. (Calls)
 
 **Several files at once:** the run works on about 4 to 6 textures at a time, with a limit on memory (six at once needed about 2.4 GB). `threads` in the toml stays the limit on cores.
 
 ## Settings
 **Main window**, as in the mockup.
 
-| Preset | Mipmaps | Compress | Resize |
-|---|---|---|---|
-| **Make mipmaps** (default) | add missing | off | off |
-| Make mipmaps and compress textures | add missing | on | off |
-| Resize: Quality, Balanced, Performance | off | off | on |
-| Custom | any change to mips, compression or resize turns the preset into this | | |
+| Preset | Mipmaps | Compress | Resize | Encoding quality |
+|---|---|---|---|---|
+| **Make mipmaps** (default) | add missing | off | off | Fast |
+| Make mipmaps and compress textures | add missing | on | off | Default |
+| Resize: Quality, Balanced, Performance | off | off | on | unchanged |
+| Custom | any change to mips, compression or resize turns the preset into this | | | |
 
 The two Include switches and the folders belong to no preset: changing them keeps the preset, and a preset leaves them as they are. *Restore defaults* resets the main window except the folders.
 
