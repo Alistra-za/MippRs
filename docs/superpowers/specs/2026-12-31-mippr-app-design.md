@@ -119,6 +119,21 @@ Order: make mips, then resize, then compress. Each part has its own switch. Kept
 
 The author's mips are compressed as they are, or the rebuilt ones with *Rebuild all*. An sRGB tag is kept. Cubemaps are compressed face by face. Left alone: gradients, files with a long side of 64 or less, and sides that are not multiples of 4. (Call for the last two)
 
+**Encoding quality** (owner, 2027-01-01, not built yet): *Fast*, *Default* or *Max*, for everything the run encodes. It goes in `mippr.toml` and the presets. Dropping mips encodes nothing and ignores it.
+
+| 86 real files of 1K to 4K, all mips rebuilt, 6 cores | Fast | Default | Max |
+|---|---|---|---|
+| One file at a time | 15.6 s | 22.5 s | 39.6 s |
+| Six files at once | 7.5 s | 13.8 s | 30.6 s |
+| BC7 against Max, mean | -1.08 dB | -0.29 dB | 55.2 dB |
+| BC1, BC3, BC4, BC5 against Max, mean | about -0.1 dB | 0 to -0.1 dB | |
+
+Worst BC7 file with Fast: -2.35 dB. BC1 and BC3 have no separate Max. Measured by SDC Main (Tessalith, `docs/superpowers/plans/2027-01-01-mip-edit-timing.md`), PSNR only; nobody has compared pictures.
+
+Open, for the owner: which one is preselected, and whether the main window shows the setting or only the toml.
+
+**Several files at once:** the run works on about 4 to 6 textures at a time, with a limit on memory (six at once needed about 2.4 GB). `threads` in the toml stays the limit on cores.
+
 ## Settings
 **Main window**, as in the mockup.
 
@@ -188,8 +203,9 @@ One window of about 760 x 720, not maximisable, in the layout of PGPatcher's lau
 5. The reader for the PBR JSON files, now inside the GUI crate, as a library.
 6. Cube support in `add` and `replace` (later; nothing waits for it).
 7. Complex grass: its test as a public call on a finished DDS, and `add` and `replace` that build each half on its own (the building part later; nothing waits for it).
+8. `add` and `replace`: an argument for the encoding quality (Fast, Default, Max); today they always use Max. SDC Main builds it and reports the commit. Item 1 should take the same argument.
 
-1 to 3 extend `engine::mip_edit`; 4 and 5 belong to the team that owns `modscan` and the GUI's mesh view. MippRs' `settings`, `rules` and both windows do not wait for any of them.
+1 to 3 and 8 extend `engine::mip_edit`; 4 and 5 belong to the team that owns `modscan` and the GUI's mesh view. MippRs' `settings`, `rules` and both windows do not wait for any of them.
 
 ## Order of work
 1. `settings`, `rules` and the two windows, with made-up facts.
