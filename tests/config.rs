@@ -447,6 +447,7 @@ fn windows_text_files_stay_readable() {
     fs::write(&path, text).unwrap();
     let mut config = Config::load(&path).unwrap();
     config.settings.fill = false;
+    config.settings.preset = Preset::Custom;
     config.save().unwrap();
     let saved = fs::read_to_string(&path).unwrap();
     assert!(!saved.contains("\r\r"), "{saved:?}");
