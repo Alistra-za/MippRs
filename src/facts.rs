@@ -6,6 +6,8 @@ use modscan::facts::{
 use modscan::pbr::{Named, PbrRead};
 use modscan::plugin_store::TX_TO_NIF;
 use modscan::store::ShapeView;
+use pgpsim::{MatchIndex, ShapeKeys};
+use rayon::prelude::*;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -518,15 +520,22 @@ impl Collector {
         for (path, id) in self.paths {
             paths[id] = path;
         }
+        let mut candidates = HashSet::new();
         for ((mesh, _), shape) in self.shapes {
             for &id in &shape.slots {
                 if let Some(t) = self.textures.get_mut(id) {
                     t.link(&shape.slots, shape.shader);
                 }
             }
-            if !shape.patched && !shape.shader.effect {
-                self.patcher.match_shape(&mesh, &shape.slots, &paths);
+            if !self.patcher.entries.is_empty() && !shape.patched && !shape.shader.effect {
+                candidates.insert((mesh, shape.slots));
             }
+        }
+        if !candidates.is_empty() {
+            self.patcher.exact = candidates
+                .into_par_iter()
+                .flat_map_iter(|(mesh, ids)| self.patcher.match_shape(&mesh, &ids, &paths))
+                .collect();
         }
         let mut out = Vec::with_capacity(self.textures.len() + self.faces.len());
         for (id, mut t) in self.textures.into_iter().enumerate() {
@@ -637,63 +646,23 @@ impl Texture {
     }
 }
 
-// modscan exposes pgpsim's names but not its matcher. The scan has canonical paths.
 #[derive(Default)]
 struct Patcher {
     stems: HashSet<String>,
     exact: HashSet<String>,
-    matches: HashMap<String, Vec<(usize, usize)>>,
-    fragments: globset::GlobSet,
-    fragment_entries: Vec<usize>,
-    filters: Vec<String>,
-    diffuse: String,
-    hits: Vec<usize>,
-    seen: HashSet<usize>,
-}
-
-fn stem(path: &str, slot: usize) -> &str {
-    let base = path.strip_suffix(".dds").unwrap_or(path);
-    if slot == 0 {
-        return base
-            .strip_suffix("_d")
-            .or_else(|| base.strip_suffix("mask"))
-            .unwrap_or(base);
-    }
-    let Some((prefix, suffix)) = base.rsplit_once('_') else {
-        return base;
-    };
-    match (slot, suffix) {
-        (1, "msn" | "n")
-        | (2, "g" | "sk")
-        | (3, "p")
-        | (4, "e")
-        | (5, "em" | "envmask" | "m" | "rmaos")
-        | (6, "cnr" | "f" | "i" | "s")
-        | (7, "b" | "bl" | "flow") => prefix,
-        _ => base,
-    }
+    entries: Vec<serde_json::Value>,
+    index: MatchIndex,
 }
 
 impl Patcher {
     fn new(read: &PbrRead, paths: &HashMap<String, usize>, textures: &mut [Texture]) -> Self {
         let mut p = Self::default();
-        let mut fragments = globset::GlobSetBuilder::new();
         for file in &read.files {
             let (entries, default) = file.entries();
-            let mut names = file.named().into_iter().peekable();
-            while let Some(&(i, _)) = names.peek() {
-                let field = |key: &str| {
-                    entries[i]
-                        .get(key)
-                        .or_else(|| default.get(key))
-                        .and_then(|v| v.as_str())
-                        .map(|s| s.to_ascii_lowercase().replace('\\', "/"))
-                };
-                let rename = field("rename");
-                let mut index = None;
-                // A stem already names every possible output tail of this entry.
-                let mut has_stem = false;
-                while let Some((_, name)) = names.next_if(|(j, _)| *j == i) {
+            for entry in entries {
+                let entry = pgpsim::prepare(entry, default);
+                let mut needs_shape = false;
+                for name in pgpsim::named_textures(&entry) {
                     match name {
                         Named::Put { slot, path } => {
                             if let Some(t) = paths.get(&path).and_then(|&id| textures.get_mut(id)) {
@@ -707,9 +676,9 @@ impl Patcher {
                             }
                         }
                         Named::Stem { stem, .. } => {
-                            has_stem = true;
                             p.stems.insert(stem);
-                            if let Some(rename) = &rename {
+                            if let Some(rename) = entry["rename"].as_str() {
+                                let rename = rename.to_ascii_lowercase().replace('\\', "/");
                                 p.stems.insert(
                                     rename
                                         .trim_start_matches('/')
@@ -718,31 +687,15 @@ impl Patcher {
                                 );
                             }
                         }
-                        Named::Match { .. } | Named::Fragment(_)
-                            if has_stem || rename.is_some() => {}
-                        Named::Match { slot, path } => {
-                            let index = *index.get_or_insert(p.filters.len());
-                            p.matches
-                                .entry(path)
-                                .or_default()
-                                .push((slot as usize, index));
-                        }
-                        Named::Fragment(fragment) => {
-                            let index = *index.get_or_insert(p.filters.len());
-                            fragments.add(
-                                globset::Glob::new(&format!("*{}*", globset::escape(&fragment)))
-                                    .unwrap(),
-                            );
-                            p.fragment_entries.push(index);
-                        }
+                        Named::Match { .. } | Named::Fragment(_) => needs_shape = true,
                     }
                 }
-                if index.is_some() {
-                    p.filters.push(field("nif_filter").unwrap_or_default());
+                if needs_shape {
+                    p.entries.push(entry);
                 }
             }
         }
-        p.fragments = fragments.build().unwrap();
+        p.index = MatchIndex::new(&p.entries);
         p
     }
 
@@ -754,57 +707,29 @@ impl Patcher {
                 .any(|(i, _)| self.stems.contains(&stem[i + 1..]))
     }
 
-    fn match_shape(&mut self, mesh: &str, slots: &[usize; 9], paths: &[String]) {
-        if self.filters.is_empty() {
-            return;
-        }
-        let path = |slot: usize| paths.get(slots[slot]).map_or("", String::as_str);
-        let diffuse = path(0).strip_suffix(".dds").unwrap_or(path(0));
-        let diffuse = if let Some(rest) = diffuse.strip_prefix(PBR) {
-            self.diffuse.clear();
-            self.diffuse.push_str("textures/");
-            self.diffuse.push_str(rest);
-            self.diffuse.as_str()
-        } else {
-            diffuse
-        };
-        self.seen.clear();
-        let mut matched = |index: usize, base: &str| {
-            if !self.seen.insert(index) {
-                return;
-            }
-
-            if !mesh.starts_with("meshes/actors/character/facegendata/facegeom/")
-                && !mesh.starts_with("calientetools/bodyslide/shapedata/")
-                && !mesh.contains(&self.filters[index])
-            {
-                return;
-            }
-            let Some(rest) = base
-                .strip_prefix(PBR)
-                .or_else(|| base.strip_prefix("textures/"))
-            else {
-                return;
-            };
-            if !self.exact.contains(rest) {
-                self.exact.insert(rest.to_owned());
-            }
-        };
-        if !self.fragments.is_empty() && !diffuse.is_empty() {
-            self.fragments.matches_into(diffuse, &mut self.hits);
-            for &i in &self.hits {
-                matched(self.fragment_entries[i], diffuse);
+    fn match_shape(
+        &self,
+        mesh: &str,
+        ids: &[usize; 9],
+        paths: &[String],
+    ) -> impl Iterator<Item = String> + '_ {
+        let mut slots = pgpsim::MaterialState::builtin_default().slots;
+        for (slot, &id) in slots.iter_mut().zip(ids) {
+            if let Some(path) = paths.get(id) {
+                slot.raw = path.replace('/', "\\");
             }
         }
-        for slot in 0..8 {
-            let value = path(slot);
-            if let Some(entries) = self.matches.get(value) {
-                for &(want, index) in entries {
-                    if want == slot {
-                        matched(index, stem(value, slot));
-                    }
+        let mesh = mesh.replace('/', "\\");
+        self.index
+            .candidates(&ShapeKeys::of(&slots))
+            .into_iter()
+            .filter_map(move |i| {
+                let entry = &self.entries[i];
+                if !pgpsim::shape_matches(entry, &mesh, &slots) {
+                    return None;
                 }
-            }
-        }
+                let path = pgpsim::matched_path(entry, &slots)?.replace('\\', "/");
+                Some(path.trim_start_matches('/').strip_prefix(PBR)?.to_owned())
+            })
     }
 }

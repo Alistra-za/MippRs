@@ -1879,6 +1879,7 @@ dependencies = [
  "engine",
  "globset",
  "modscan",
+ "pgpsim",
  "rayon",
  "rfd",
  "serde",

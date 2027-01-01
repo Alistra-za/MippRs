@@ -376,6 +376,27 @@ fn only_unpatched_shapes_name_matching_pbr_files() {
 }
 
 #[test]
+fn match2_renames_the_whole_path() {
+    let mut s = Scan::new(&[
+        "textures/pbr/other/snow/peak_n.dds",
+        "textures/pbr/rock/cliff_n.dds",
+        "textures/pbr/snow/peak_n.dds",
+    ]);
+    s.patcher.files.push(file(
+        PbrKind::Patcher,
+        "a",
+        json!({
+            "default": {"rename": "textures\\pbr\\snow\\peak"},
+            "entries": [{"match2": "rock\\cliff_n.dds"}]
+        }),
+    ));
+    let fs = s.collect(&[lighting("textures/rock/cliff_n.dds", 1)]);
+    assert!(!fs[0].fact.named);
+    assert!(!fs[1].fact.named);
+    check(&fs[2], Some(PbrNormal), Some(M::Normal), Probe::None);
+}
+
+#[test]
 fn pbr_by_edid() {
     let mut s = Scan::new(&["a", "b", "c"]);
     s.sets
