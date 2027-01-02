@@ -276,15 +276,22 @@ pub struct Heads {
 
 impl Heads {
     pub fn open(file: &Path) -> Heads {
-        let cache = fs::read(file)
+        let mut cache = fs::read(file)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Cache>(&bytes).ok())
-            .filter(|cache| cache.version == VERSION)
+            .filter(|cache| matches!(cache.version, 1 | VERSION))
             .unwrap_or_else(|| Cache {
                 version: VERSION,
                 hair: HashMap::new(),
                 roots: HashMap::new(),
             });
+        if cache.version == 1 {
+            // Only cubes and complex grass changed how mips_possible is decided.
+            for paths in cache.roots.values_mut().flatten() {
+                paths.retain(|_, entry| !entry.head.cube && !entry.head.grass);
+            }
+            cache.version = VERSION;
+        }
         Heads {
             file: file.to_owned(),
             cache: RwLock::new(cache),

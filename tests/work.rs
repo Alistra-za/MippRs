@@ -591,6 +591,79 @@ fn grass_job() -> Job {
 }
 
 #[test]
+fn bc3_grass_guards_the_mesh_threshold() {
+    let mut src = texture(Format::Bc3, 8, 16, 1, false);
+    let blocks = src[128..].as_chunks_mut::<16>().0;
+    blocks.fill([0, 0, 0, 0, 0, 0, 0, 0, 31, 132, 0, 0, 0, 0, 0, 0]);
+    for (block, alpha) in blocks.iter_mut().zip([0, 82, 87, 168]) {
+        block[0] = alpha;
+    }
+    let j = Job {
+        content: Some(Content::Colour(Alpha::Cutout { threshold: 84 })),
+        effort: Effort::Default,
+        ..grass_job()
+    };
+    let out = edit(&src, None, &j).unwrap();
+    let top = texcore::decode::decode_input_level_rgba(
+        header(&out).format,
+        4,
+        4,
+        &level(&out, 0, 1)[..16],
+    )
+    .unwrap();
+    assert_eq!(top.iter().filter(|q| q[3] > 84. / 255.).count(), 8);
+}
+
+fn opaque_bc1(layout: Layout) {
+    let cube = layout == Layout::Cube;
+    let mut src = texture(Format::Bc1, 8, if cube { 8 } else { 16 }, 1, cube);
+    src[128..]
+        .as_chunks_mut::<8>()
+        .0
+        .fill([0, 0, 1, 0, 170, 170, 170, 170]);
+    if !cube {
+        src[160..]
+            .as_chunks_mut::<8>()
+            .0
+            .fill([31, 132, 0, 0, 0, 0, 0, 0]);
+    }
+    let j = Job {
+        layout,
+        ..grass_job()
+    };
+    let out = edit(&src, None, &j).unwrap();
+    for i in 1..4 {
+        for b in level(&out, 0, i).as_chunks::<8>().0 {
+            assert!(
+                u16::from_le_bytes([b[0], b[1]]) > u16::from_le_bytes([b[2], b[3]]),
+                "{layout:?} {i} {b:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn opaque_bc1_cube_uses_four_colours() {
+    opaque_bc1(Layout::Cube);
+}
+
+#[test]
+fn opaque_bc1_grass_uses_four_colours() {
+    opaque_bc1(Layout::Grass);
+}
+
+#[test]
+fn bc1_grass_keeps_transparent_texels() {
+    let mut src = texture(Format::Bc1, 4, 8, 1, false);
+    src[128..136].copy_from_slice(&[0, 0, 0, 0, 255, 255, 255, 255]);
+    src[136..].copy_from_slice(&[31, 132, 0, 0, 0, 0, 0, 0]);
+    let out = edit(&src, None, &grass_job()).unwrap();
+    let px = texcore::decode::decode_input_level_rgba(header(&out).format, 1, 2, level(&out, 0, 2))
+        .unwrap();
+    assert_eq!([px[0][3], px[1][3]], [0., 1.]);
+}
+
+#[test]
 fn grass_fill_changes_only_hidden_colour_in_new_levels() {
     let mut src = grass();
     src[128..256].fill(0);

@@ -576,6 +576,66 @@ fn real_cubes_and_grass_can_make_the_size_they_need() {
 }
 
 #[test]
+fn non_power_of_two_grass_can_use_stored_levels() {
+    let mut s = Settings {
+        mips: false,
+        resize: true,
+        compress: true,
+        ..Settings::default()
+    };
+    s.sizes.insert(
+        Colour,
+        Sizes {
+            max: HalfOwn,
+            min: 1,
+        },
+    );
+    let mut grass = Fact {
+        complex_grass: true,
+        compressible: true,
+        levels: vec![(192, 384), (96, 192)],
+        ..texture(Colour, 192)
+    };
+    for (mips, complete, skips) in [
+        (false, false, &[][..]),
+        (true, false, &[Skip::GrassSize][..]),
+        (true, true, &[][..]),
+    ] {
+        s.mips = mips;
+        if complete {
+            grass.levels = chain((192, 384));
+        }
+        let e = edit(&s, &grass);
+        assert_eq!(e.skips, skips);
+        assert_eq!(e.layout, Layout::Grass);
+        assert_eq!(e.to, Some((96, 192)));
+        assert!(e.compress && e.mips.is_none());
+    }
+}
+
+#[test]
+fn grass_resize_stops_before_halving_an_odd_width() {
+    let mut s = Settings {
+        mips: false,
+        resize: true,
+        ..Settings::default()
+    };
+    s.sizes.insert(
+        Colour,
+        Sizes {
+            max: Side(3),
+            min: 1,
+        },
+    );
+    let grass = Fact {
+        complex_grass: true,
+        levels: chain((6, 12)),
+        ..texture(Colour, 6)
+    };
+    assert_eq!(edit(&s, &grass).to, Some((3, 6)));
+}
+
+#[test]
 fn blocked_mips_say_why_only_when_they_were_needed() {
     let s = Settings::default();
     let fact = texture(Colour, 256);

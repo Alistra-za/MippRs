@@ -345,6 +345,43 @@ fn a_changed_file_is_read_again_and_an_unchanged_one_is_not() {
 }
 
 #[test]
+fn version_one_refreshes_only_cubes_and_complex_grass() {
+    let dir = tempdir().unwrap();
+    let place = loose(dir.path());
+    let cache = dir.path().join("heads.json");
+    let files = Files::new();
+    let cube = dds_bytes_cube(&desc(Format::Rgba8, 4, 4), &vec![vec![0; 64]; 6]).unwrap();
+    let pixels = [[20, 90, 10, 0].repeat(16), [128, 128, 255, 255].repeat(16)].concat();
+    let grass = dds_bytes(&desc(Format::Rgba8, 4, 8), &[pixels]).unwrap();
+    let mut probes = serde_json::json!([{}, {}, {}]);
+    for (path, bytes, probe, index) in [
+        ("flat.dds", texture(Format::Rgba8), Probe::Grass, 2),
+        ("cube.dds", cube, Probe::None, 0),
+        ("grass.dds", grass, Probe::Grass, 2),
+    ] {
+        fs::write(dir.path().join(path), &bytes).unwrap();
+        let stamp = files.read(&place, path).unwrap().stamp;
+        let mut h = head(&bytes, probe).unwrap();
+        h.mips_possible = false;
+        h.format = "cached".into();
+        probes[index][path] = serde_json::json!({"stamp": stamp, "head": h});
+    }
+    let old =
+        serde_json::json!({"version": 1, "roots": { (dir.path().to_str().unwrap()): probes }});
+    fs::write(&cache, old.to_string()).unwrap();
+    let heads = Heads::open(&cache);
+    let get = |path, probe| heads.get(&files, &place, path, probe).unwrap();
+    assert_eq!(get("flat.dds", Probe::Grass).format, "cached");
+    let cube = get("cube.dds", Probe::None);
+    let grass = get("grass.dds", Probe::Grass);
+    assert!(cube.cube && cube.mips_possible && cube.format != "cached");
+    assert!(grass.grass && grass.mips_possible && grass.format != "cached");
+    heads.save().unwrap();
+    let saved: serde_json::Value = serde_json::from_slice(&fs::read(cache).unwrap()).unwrap();
+    assert_eq!(saved["version"], 2);
+}
+
+#[test]
 fn simultaneous_reads_keep_roots_and_probes_separate() {
     let dir = tempdir().unwrap();
     let files = Files::new();

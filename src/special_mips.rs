@@ -47,6 +47,15 @@ fn profile(format: Format, effort: Effort) -> Profile {
     p
 }
 
+fn bc1_mode(p: &mut Profile, transparent: bool) {
+    p.encoder.bc1_alpha = transparent;
+    if !transparent {
+        // Tessalith uses BC3's colour block for four-colour BC1.
+        p.format_requested = Some(Format::Bc3);
+        p.alpha.policy = AlphaPolicy::Remove;
+    }
+}
+
 fn encode(img: &mut Rgba32F, p: &Profile) -> Vec<u8> {
     let work = Work {
         img: Rgba32F::new(0, 0, [0.; 4]),
@@ -130,13 +139,11 @@ pub fn cube(
         };
     }
     if p.format == Format::Bc1 {
-        p.encoder.bc1_alpha = cube
+        let transparent = cube
             .faces
             .iter()
             .any(|img| img.px.iter().any(|q| q[3] == 0.));
-        if !p.encoder.bc1_alpha {
-            p.format_requested = Some(Format::Bc3);
-        }
+        bc1_mode(&mut p, transparent);
     }
     let mut chain = sample::mip_chain(cube, full_chain_len(size, size));
     for (i, face) in faces.enumerate() {
@@ -178,11 +185,8 @@ pub fn grass(
     let data = &bytes[dds.payload_offset()..];
     out.extend_from_slice(&data[..dds.levels[kept - 1].2.end]);
     let mut p = profile(format(dds)?, options.effort);
-    if p.format == Format::Bc1 {
-        p.encoder.bc1_alpha = true;
-        if let Content::Colour(Alpha::Cutout { threshold }) = content {
-            p.alpha.threshold = threshold;
-        }
+    if let Content::Colour(Alpha::Cutout { threshold }) = content {
+        p.alpha.threshold = threshold;
     }
     let block = p.format.is_block();
     // In the last two levels a block spans both halves. Keep codes uncompressed
@@ -211,11 +215,15 @@ pub fn grass(
         header
     };
     let mut bottom = top.clone();
+    let mut transparent = false;
     for &(width, height, ref range) in &dds.levels[..kept] {
         let stored = &data[range.clone()];
         let decoded;
         let rows = if block {
             let px = decode_input_level_rgba(dds.format, width, height, stored)?;
+            if p.format == Format::Bc1 && !transparent {
+                transparent = px.iter().any(|q| q[3] == 0.);
+            }
             decoded = encode(&mut Rgba32F { width, height, px }, &raw);
             &decoded[..]
         } else {
@@ -224,6 +232,9 @@ pub fn grass(
         let (a, b) = rows.split_at(rows.len() / 2);
         top.extend_from_slice(a);
         bottom.extend_from_slice(b);
+    }
+    if p.format == Format::Bc1 {
+        bc1_mode(&mut p, transparent);
     }
     let make = if rebuild {
         mip_edit::replace

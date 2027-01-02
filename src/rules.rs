@@ -291,7 +291,7 @@ fn size(fact: &Fact, max: Max, min: u32, colour: Option<u32>) -> (u32, u32) {
         let next = ((current.0 / 2).max(1), (current.1 / 2).max(1));
         if next.0.min(next.1) < min
             || (fact.block && !whole_blocks(next))
-            || (fact.complex_grass && next.1 < 2)
+            || (fact.complex_grass && next.0 * 2 != next.1)
         {
             break;
         }
@@ -319,6 +319,9 @@ fn mips(s: &Settings, fact: &Fact, line: &Line) -> Result<Option<Mips>, Skip> {
     }
     if ty == Type::Cubemap && !fact.cube {
         return Err(Skip::CubeSlot);
+    }
+    if fact.complex_grass && !fact.levels[0].0.is_power_of_two() {
+        return Err(Skip::GrassSize);
     }
     if !fact.mips_possible {
         return Err(Skip::Format);
@@ -353,8 +356,6 @@ fn plan_one(
         edit.skips.push(reason);
     } else if fact.levels.is_empty() {
         edit.skips.push(Skip::Unread);
-    } else if fact.complex_grass && !fact.levels[0].0.is_power_of_two() {
-        edit.skips.push(Skip::GrassSize);
     }
     if !edit.skips.is_empty() {
         return edit;
