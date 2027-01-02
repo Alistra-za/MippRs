@@ -292,7 +292,10 @@ impl App {
                 }
             }
             Ok(()) => match action {
-                AfterSave::Start => self.message = self.runner.start(&self.config.settings).err(),
+                AfterSave::Start => match self.runner.start(&self.config.settings) {
+                    Ok(()) => self.list = Some(List::new(&self.config.settings)),
+                    Err(error) => self.message = Some(error),
+                },
                 AfterSave::Open => self.message = (self.opener)("mippr.toml").err(),
                 AfterSave::Close => self.close_ready = true,
                 AfterSave::Nothing => {}

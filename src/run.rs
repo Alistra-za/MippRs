@@ -131,6 +131,18 @@ impl Control {
     fn stopped(&self) -> bool {
         self.cancelled.load(Ordering::Relaxed)
     }
+    fn cancel(&self) {
+        let mut state = self.state.lock().unwrap();
+        self.cancelled.store(true, Ordering::Relaxed);
+        if matches!(state.status, Status::Ask { .. }) {
+            state.status = Status::Running {
+                phase: "Cancelling".into(),
+                done: 0,
+                total: 0,
+            };
+        }
+        self.wake.notify_all();
+    }
     fn check(&self) -> Result<(), String> {
         if self.stopped() {
             Err("Cancelled.".into())
@@ -163,6 +175,30 @@ impl Control {
         }
         Ok(answer)
     }
+}
+
+#[test]
+fn cancellation_waits_for_the_reader_to_release_the_state_lock() {
+    let c = Control::new(None);
+    let (send, recv) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let state = c.state.lock().unwrap();
+        assert!(!c.stopped());
+        scope.spawn(|| {
+            send.send(()).unwrap();
+            c.cancel();
+            send.send(()).unwrap();
+        });
+        recv.recv().unwrap();
+        let early = recv.recv_timeout(Duration::from_millis(100)).is_ok() || c.stopped();
+        let (state, timeout) = c
+            .wake
+            .wait_timeout_while(state, Duration::from_secs(1), |_| !c.stopped())
+            .unwrap();
+        drop(state);
+        assert!(!early, "The reader still held the state lock");
+        assert!(!timeout.timed_out());
+    });
 }
 
 pub struct Worker {
@@ -282,16 +318,7 @@ impl Runner for Worker {
         self.launch(s, false)
     }
     fn cancel(&mut self) {
-        let mut state = self.control.state.lock().unwrap();
-        self.control.cancelled.store(true, Ordering::Relaxed);
-        if matches!(state.status, Status::Ask { .. }) {
-            state.status = Status::Running {
-                phase: "Cancelling".into(),
-                done: 0,
-                total: 0,
-            };
-        }
-        self.control.wake.notify_all();
+        self.control.cancel();
     }
     fn answer(&mut self, index: usize) {
         let mut state = self.control.state.lock().unwrap();
@@ -381,10 +408,7 @@ fn execute(host: &Host, c: &Control, s: &mut Settings, prepare: bool) -> Result<
             };
             drop(state);
             c.check()?;
-            let out = open_output(&start, &inst).inspect_err(|_| {
-                c.cancelled.store(true, Ordering::Relaxed);
-                c.wake.notify_all();
-            })?;
+            let out = open_output(&start, &inst).inspect_err(|_| c.cancel())?;
             let result = reader.join().map_err(|_| "Could not read your mods.")??;
             Ok(Some((start, out, result)))
         })?;

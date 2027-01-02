@@ -390,11 +390,17 @@ pub(super) fn build(
         }
         let excluded = excluded(f, s);
         let place = &scan.found[i].place;
+        let same = before.as_ref().is_some_and(|e| {
+            place.root == e.source.root && place.in_archive == e.source.in_archive
+        });
+        let directly_excluded = excluded
+            && (same
+                || !s.advanced.include_bsa && before.as_ref().is_some_and(|e| e.source.in_archive));
         let source = before.as_ref().map(|e| {
-            if read && place.root == e.source.root && place.in_archive == e.source.in_archive {
+            if read && same {
                 Source::Here
             } else {
-                old(&mut scan.sources, e, path, excluded)
+                old(&mut scan.sources, e, path, directly_excluded)
             }
         });
         let mut unread = f.named && !excluded && !read;
@@ -426,7 +432,7 @@ pub(super) fn build(
             }
         }
         let now = Now {
-            excluded,
+            excluded: directly_excluded || excluded && source != Some(Source::Unknown),
             unread,
             winner: true,
             uncertain: !scan.gaps.is_empty() && (!f.named || f.primary.is_none()),

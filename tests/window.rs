@@ -1441,6 +1441,41 @@ fn main_pictures() {
 }
 
 #[test]
+fn a_restored_profile_keeps_the_finished_run_and_report() {
+    let h = finish_after_restoring_profile(Status::Done("Three textures changed.".into()));
+    h.get_by_label("Three textures changed.");
+    h.get_by_label("Open report");
+}
+
+#[test]
+fn a_restored_profile_keeps_the_run_error() {
+    let h = finish_after_restoring_profile(Status::Failed("The disk is full.".into()));
+    h.get_by_label("The disk is full.");
+}
+
+fn finish_after_restoring_profile(status: Status) -> Window {
+    let t = Trial::new();
+    let mut app = t.ready();
+    app.save();
+    let list = app
+        .config
+        .settings
+        .instance
+        .join("profiles/Default/modlist.txt");
+    fs::remove_file(&list).unwrap();
+    let mut h = t.window();
+    h.get_by_label("This profile was not found.");
+    fs::write(list, "").unwrap();
+    click(&mut h, "Start");
+    h.get_by_label("Cancel");
+    t.fake.0.borrow_mut().status = Some(status);
+    h.run();
+    h.step();
+    assert!(t.fake.0.borrow().prepared.is_empty());
+    h
+}
+
+#[test]
 fn prepares_only_complete_lists_on_open_and_when_the_list_changes() {
     let t = Trial::new();
     let mut app = t.ready();

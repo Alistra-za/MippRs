@@ -192,6 +192,7 @@ Built-in rules, which the user can change or remove. *Restore built-in rules* in
 - A record in the output folder holds, per file, the hash written, the source's path, size and date, and the edits. A file there that the record does not know is never overwritten or deleted; it is listed. Writing goes through `engine::publish`.
 - **The output always matches the window.** If a run would remove the work of a part that the last run had on, the app asks first, for example: "This removes the mipmaps from your last run. Keep them too?" Keeping switches that part on again.
 - A second run writes only what changed, and removes its own files whose source is gone or needs no edit any more. A source that cannot be read, such as a missing drive or a damaged BSA, is not gone: its file stays and is listed.
+- If a plugin, mesh or PBR file cannot be read, MippRs may change or remove an earlier result without asking when another file still names the texture. The original stays safe and the next complete run corrects the result.
 - An output folder belongs to one MO2 profile. With another profile the app asks for another folder. (Call)
 - Each result is read back before it is published: header valid, kept mips equal to the source, chain as planned. A texture that fails is skipped and listed; the run goes on.
 - At the end the app says to enable the output mod and put it last, and to run MippRs after PGPatcher and other texture tools.

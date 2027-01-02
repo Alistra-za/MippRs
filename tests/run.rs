@@ -483,6 +483,40 @@ fn archives_can_be_left_out() {
 }
 
 #[test]
+fn an_excluded_lower_texture_cannot_remove_an_unchecked_result() {
+    let mut g = Game::new();
+    g.s.complex = false;
+    let mask = "textures/mask.dds";
+    write(
+        g.low().join("meshes/other.nif"),
+        mesh(&["", "", "", "", "", mask]),
+    );
+    write(g.high().join(mask), dds(32));
+    let mut complex = dds(16);
+    complex[128..]
+        .as_chunks_mut::<4>()
+        .0
+        .fill([70, 220, 30, 190]);
+    write(g.low().join(mask), complex);
+    g.run();
+    let original = fs::read(g.out(mask)).unwrap();
+
+    fs::rename(g.high(), g.dir.path().join("saved")).unwrap();
+    g.run();
+    let report = g.report();
+    assert!(report.contains(Skip::ComplexOff.text()), "{report}");
+    assert!(
+        report.contains("mask.dds — The earlier source could not be checked."),
+        "{report}"
+    );
+    assert_eq!(fs::read(g.out(mask)).unwrap(), original);
+
+    write(g.s.instance.join(LIST), "-High\n+Low");
+    g.run();
+    assert!(!g.out(mask).exists());
+}
+
+#[test]
 fn a_lower_archive_does_not_exclude_a_missing_loose_mod() {
     let mut g = Game::new();
     g.s.advanced.include_bsa = false;
