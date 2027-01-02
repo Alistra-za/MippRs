@@ -54,7 +54,7 @@ pub(super) struct Sources {
     missing: HashSet<String>,
     roots: HashMap<PathBuf, Option<Source>>,
     folders: HashMap<PathBuf, Option<HashSet<String>>>,
-    archives: HashMap<PathBuf, (Bsa, HashMap<String, usize>)>,
+    archives: HashMap<PathBuf, HashSet<String>>,
 }
 
 impl Sources {
@@ -136,22 +136,16 @@ impl Sources {
                 };
             }
             if !self.archives.contains_key(root) {
-                let Ok(mut bsa) = Bsa::open(root) else {
+                let Ok(bsa) = Bsa::open(root) else {
                     return Unknown;
                 };
-                let index = bsa
-                    .entries
-                    .iter_mut()
-                    .enumerate()
-                    .map(|(i, e)| (std::mem::take(&mut e.norm), i))
-                    .collect();
-                self.archives.insert(root.clone(), (bsa, index));
+                let names = bsa.entries.into_iter().map(|e| e.norm).collect();
+                self.archives.insert(root.clone(), names);
             }
-            let (bsa, index) = &self.archives[root];
-            return match index.get(path) {
-                None => Gone,
-                Some(&i) if bsa.read(&bsa.entries[i]).is_ok() => Here,
-                _ => Unknown,
+            return if self.archives[root].contains(path) {
+                Here
+            } else {
+                Gone
             };
         }
         Unknown

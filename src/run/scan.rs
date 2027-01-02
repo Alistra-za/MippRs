@@ -139,7 +139,16 @@ impl Scan {
         let objects = pbr::material_object_files(inst)?;
         for read in [&patcher, &sets, &objects] {
             for problem in &read.problems {
-                self.folder_gap(&problem.path, problem.reason.clone());
+                let path = &problem.path;
+                if path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+                    && !path.is_dir()
+                {
+                    self.gap(path.display().to_string(), problem.reason.clone());
+                } else {
+                    self.folder_gap(path, problem.reason.clone());
+                }
             }
         }
         let faces = self.faces(&loose, bsas, &textures);

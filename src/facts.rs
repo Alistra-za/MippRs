@@ -525,14 +525,19 @@ impl Collector {
                         t.found.fact.kinds.extend(kinds);
                     }
                     let name = &rows.textures[i].path;
-                    if shape.is_none() && slot == 3 && !landscape && !name.ends_with("_p.dds") {
+                    if shape.is_none()
+                        && slot == 3
+                        && !pbr
+                        && !landscape
+                        && !name.ends_with("_p.dds")
+                    {
                         t.typed(3, pbr, Type::Shine, Some(Make::Stored));
                     } else if shape.is_none() && pbr {
                         t.pbr_without_shape(slot as u32, name);
                     } else {
                         t.slot(shader, slot as u32);
                     }
-                    t.link(&slots, shader);
+                    t.link(&slots, shader, rows.textures.len());
                 }
             };
             if let Some(targets) = swaps.get(&id) {
@@ -551,10 +556,11 @@ impl Collector {
             paths[id] = path;
         }
         let mut candidates = HashSet::new();
+        let count = self.textures.len();
         for ((mesh, _), shape) in self.shapes {
             for &id in &shape.slots {
                 if let Some(t) = self.textures.get_mut(id) {
-                    t.link(&shape.slots, shape.shader);
+                    t.link(&shape.slots, shape.shader, count);
                 }
             }
             if !self.patcher.entries.is_empty() && !shape.patched && !shape.shader.effect {
@@ -598,11 +604,11 @@ impl Collector {
 }
 
 impl Texture {
-    fn link(&mut self, slots: &[usize; 9], shader: Shader) {
+    fn link(&mut self, slots: &[usize; 9], shader: Shader, count: usize) {
         if slots[0] != EMPTY {
             self.colours.push(slots[0]);
         }
-        if slots[1] != EMPTY && !shader.effect && (shader.pbr() || shader.first & MODEL == 0) {
+        if slots[1] < count && !shader.effect && (shader.pbr() || shader.first & MODEL == 0) {
             self.normals.push(slots[1]);
         }
     }
@@ -622,8 +628,10 @@ impl Texture {
             f.named = true;
         }
         let base = path.strip_suffix(".dds").unwrap_or(path);
-        if let Some(rest) = base.strip_prefix(PBR) {
-            f.pbr = true;
+        let under_pbr = base.strip_prefix(PBR);
+        f.pbr |= under_pbr.is_some();
+        if f.pbr {
+            let rest = under_pbr.unwrap_or(base);
             let (stem, slot) = match rest.rsplit_once('_') {
                 Some((s, "n")) => (s, 1),
                 Some((s, "g")) => (s, 2),
@@ -633,7 +641,7 @@ impl Texture {
                 Some((s, "s")) => (s, 7),
                 _ => (rest, 0),
             };
-            if patcher.names(stem) {
+            if self.fallback || (under_pbr.is_some() && patcher.names(stem)) {
                 f.named = true;
                 if !self.slotted && f.primary.is_none() {
                     self.pbr_without_shape(slot, path);
@@ -674,6 +682,10 @@ struct Patcher {
     index: MatchIndex,
 }
 
+fn strip_pbr(path: &str) -> Option<&str> {
+    path.strip_prefix(PBR).or_else(|| path.strip_prefix("pbr/"))
+}
+
 impl Patcher {
     fn new(read: &PbrRead, paths: &HashMap<String, usize>, textures: &mut [Texture]) -> Self {
         let mut p = Self::default();
@@ -693,12 +705,10 @@ impl Patcher {
                             p.stems.insert(stem);
                             if let Some(rename) = entry["rename"].as_str() {
                                 let rename = rename.to_ascii_lowercase().replace('\\', "/");
-                                p.stems.insert(
-                                    rename
-                                        .trim_start_matches('/')
-                                        .trim_end_matches(".dds")
-                                        .to_owned(),
-                                );
+                                let rename =
+                                    rename.trim_start_matches('/').trim_end_matches(".dds");
+                                let stem = strip_pbr(rename).unwrap_or(rename);
+                                p.stems.insert(stem.to_owned());
                             }
                         }
                         Named::Match { .. } | Named::Fragment(_) => needs_shape = true,
@@ -743,7 +753,7 @@ impl Patcher {
                     return None;
                 }
                 let path = pgpsim::matched_path(entry, &slots)?.replace('\\', "/");
-                Some(path.trim_start_matches('/').strip_prefix(PBR)?.to_owned())
+                Some(strip_pbr(path.trim_start_matches('/'))?.to_owned())
             })
     }
 }

@@ -188,7 +188,7 @@ impl Runner for Worker {
             .spawn(move || {
                 let result = guarded(
                     || execute(&host, &run, &mut settings),
-                    "The run stopped unexpectedly.",
+                    "The run stopped unexpectedly. Please press Start again.",
                 );
                 let status = match result {
                     Ok(text) => Status::Done(text),

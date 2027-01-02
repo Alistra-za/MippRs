@@ -489,6 +489,10 @@ impl Output {
     pub fn save(&self) -> Result<(), String> {
         let _save = self.steps.write().unwrap();
         let mut journal = self.journal.lock().unwrap();
+        // With all steps stopped, an unfinished one needs replay on the next open.
+        if !journal.active.is_empty() {
+            return Err("A file operation was interrupted. Please press Start again.".into());
+        }
         if journal.failed {
             return Err("The MippRs journal could not be written.".into());
         }

@@ -63,7 +63,7 @@ fn only_an_unassociated_file_opens_in_notepad() {
 fn free_space(path: &Path) -> Option<u64> {
     for folder in path.ancestors() {
         match folder.symlink_metadata() {
-            Ok(meta) if meta.is_dir() => {}
+            Ok(meta) if meta.is_dir() || (meta.is_symlink() && folder.is_dir()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             _ => return None,
         }
@@ -83,6 +83,29 @@ fn worker(local_data: &Path, config: &Path) -> Worker {
         free_space,
         processes: modscan::win::process_names,
     })
+}
+
+#[test]
+fn free_space_follows_a_folder_link_but_not_a_broken_one() {
+    let dir = tempfile::tempdir_in(".").unwrap();
+    let target = dir.path().join("target");
+    let link = dir.path().join("output");
+    std::fs::create_dir(&target).unwrap();
+    let dest = std::fs::canonicalize(&target).unwrap();
+    if let Err(e) = std::os::windows::fs::symlink_dir(&dest, &link) {
+        assert_eq!(e.raw_os_error(), Some(1314));
+        assert!(Command::new("cmd.exe")
+            .args(["/d", "/c", "mklink", "/J"])
+            .arg(std::path::absolute(&link).unwrap())
+            .arg(std::path::absolute(&target).unwrap())
+            .output()
+            .unwrap()
+            .status
+            .success());
+    }
+    assert!(free_space(&link).is_some_and(|bytes| bytes > 0));
+    std::fs::remove_dir(target).unwrap();
+    assert_eq!(free_space(&link), None);
 }
 
 #[test]

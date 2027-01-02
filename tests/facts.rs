@@ -259,6 +259,7 @@ fn txst_without_a_shape_distinguishes_detail_from_height() {
         ("textures/femaleheaddetail_age40.dds", Shine),
         ("textures/stone_p.dds", Parallax),
         ("textures/stone_p_old.dds", Shine),
+        ("textures/pbr/stone_height.dds", Parallax),
     ] {
         let mut s = Scan::new(&[path]);
         s.records.push(record(path, "TXST", "TX04", 1));
@@ -414,6 +415,24 @@ fn only_unpatched_shapes_name_matching_pbr_files() {
 }
 
 #[test]
+fn renamed_stems_accept_both_pbr_prefixes() {
+    for rename in ["Textures\\PBR\\Snow\\Peak.DDS", "pBr/Snow/Peak"] {
+        let mut s = Scan::new(&["textures/pbr/snow/peak_n.dds"]);
+        s.patcher.files.push(file(
+            PbrKind::Patcher,
+            "a",
+            json!([{"match_diffuse":"rock/cliff", "rename":rename}]),
+        ));
+        check(
+            &s.collect(&[])[0],
+            Some(PbrNormal),
+            Some(M::Normal),
+            Probe::None,
+        );
+    }
+}
+
+#[test]
 fn match2_renames_the_whole_path() {
     let mut s = Scan::new(&[
         "textures/pbr/other/snow/peak_n.dds",
@@ -432,6 +451,30 @@ fn match2_renames_the_whole_path() {
     assert!(!fs[0].fact.named);
     assert!(!fs[1].fact.named);
     check(&fs[2], Some(PbrNormal), Some(M::Normal), Probe::None);
+    s.patcher.files[0].content["default"]["rename"] = json!("PbR/Snow/Peak");
+    let fs = s.collect(&[lighting("textures/rock/cliff_n.dds", 1)]);
+    assert!(!fs[0].fact.named);
+    check(&fs[2], Some(PbrNormal), Some(M::Normal), Probe::None);
+}
+
+#[test]
+fn pbr_suffixes_apply_to_mesh_blocks_and_slotless_records() {
+    let mut s = Scan::new(&["textures/pbr/rock_s.dds", "textures/wall_rmaos.dds"]);
+    s.other.push(MeshTexture {
+        texture: "textures/pbr/rock_s.dds".into(),
+        mesh: "meshes/x.nif".into(),
+        block_type: "BSSkyShaderProperty".into(),
+    });
+    s.objects
+        .files
+        .push(file(PbrKind::MaterialObject, "Wall", json!({})));
+    s.records.push(RecordTexture {
+        edid: Some("Wall".into()),
+        ..record("textures/wall_rmaos.dds", "MATO", "DNAM", 1)
+    });
+    let fs = s.collect(&[]);
+    check(&fs[0], Some(Feature2), Some(M::ColourData), Probe::None);
+    check(&fs[1], Some(Rmaos), Some(M::Stored), Probe::None);
 }
 
 #[test]
@@ -597,6 +640,23 @@ fn colours_and_normal_come_from_the_same_shape() {
     assert_eq!(fs[2].normal, None);
     let fs = s.collect(&[at(1, "m", 5), at(2, "m", 5), at(1, "z", 1), at(2, "n", 1)]);
     assert_eq!(fs[3].normal.as_deref(), Some("n"));
+    let fs = s.collect(&[
+        at(1, "m", 5),
+        at(2, "m", 5),
+        at(1, "absent", 1),
+        at(2, "z", 1),
+    ]);
+    assert_eq!(fs[3].normal.as_deref(), Some("z"));
+}
+
+#[test]
+fn a_missing_txst_normal_cannot_be_baked() {
+    let mut s = Scan::new(&["m"]);
+    s.records.push(record("m", "TXST", "TX02", 1));
+    s.records.push(record("absent", "TXST", "TX01", 1));
+    let fs = s.collect(&[]);
+    assert!(!fs[0].fact.has_normal);
+    assert_eq!(fs[0].normal, None);
 }
 
 #[test]

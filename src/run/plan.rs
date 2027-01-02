@@ -323,17 +323,15 @@ pub(super) fn build(
     report: &mut Report,
 ) -> Result<Plan, String> {
     let headers = read_headers(host, c, s, files, &mut scan, report)?;
-    if c.trial.is_some() {
-        c.phase("Planning edits", 0, 0);
-    }
     let entries = out.entries();
     parts(s, c, &entries)?;
+    c.phase("Planning edits", 0, 0);
     let facts: Vec<_> = scan
         .found
         .iter_mut()
         .map(|t| std::mem::replace(&mut t.fact, Fact::unread()))
         .collect();
-    let edits = rules::plan(s, &facts).map_err(|bad| bad.message)?;
+    let mut edits = rules::plan(s, &facts).map_err(|bad| bad.message)?;
     let mut previous: HashMap<_, _> = entries.into_iter().collect();
     let inputs = Inputs {
         found: &scan.found,
@@ -346,22 +344,38 @@ pub(super) fn build(
         settings: s,
     };
     let mut plan = Plan::default();
-    for (i, (f, edit)) in facts.iter().zip(&edits).enumerate() {
-        c.check()?;
+    let total = facts.len()
+        + previous
+            .keys()
+            .filter(|path| !inputs.by_name.contains_key(path.as_str()))
+            .count();
+    let progress = |done: usize| {
+        if done.is_multiple_of(1000) {
+            c.phase("Planning edits", done, total);
+        }
+        c.check()
+    };
+    for (i, (f, edit)) in facts.iter().zip(&mut edits).enumerate() {
+        progress(i)?;
         let path = &f.path;
         let before = previous.remove(path);
-        if let Some(Err(reason)) = headers[i].as_ref().map(|h| &h.head) {
-            if reason == NOT_ORDINARY {
+        let read = match headers[i].as_ref().map(|h| &h.head) {
+            Some(Ok(_)) => true,
+            Some(Err(reason)) if reason == NOT_ORDINARY => {
                 report.line(NOT_ORDINARY, path);
-                continue;
+                edit.skips.clear();
+                true
             }
-            report.error(path, reason);
-        }
+            Some(Err(reason)) => {
+                report.error(path, reason);
+                false
+            }
+            None => false,
+        };
         for skip in &edit.skips {
             report.line(skip.text(), path);
         }
         let excluded = excluded(f, s);
-        let read = headers[i].as_ref().is_some_and(|h| h.head.is_ok());
         let place = &scan.found[i].place;
         let source = before.as_ref().map(|e| {
             if read && place.root == e.source.root && place.in_archive == e.source.in_archive {
@@ -373,6 +387,15 @@ pub(super) fn build(
         let mut unread = f.named && !excluded && !read;
         let mut current = false;
         let mut write = None;
+        if let Some(mips) = edit.mips.as_mut().filter(|m| m.bake && !s.pbr) {
+            if let Some(n) = scan.found[i]
+                .normal
+                .as_deref()
+                .and_then(|p| inputs.by_name.get(p))
+            {
+                mips.bake = !facts[*n].pbr;
+            }
+        }
         if edit.changes() {
             match guarded(
                 || inputs.prepare(i, f, edit, &scan.sources, before.is_some()),
@@ -412,11 +435,10 @@ pub(super) fn build(
     for path in &scan.excluded {
         report.line("Archives are switched off", path);
     }
-    for (path, e) in previous {
-        c.check()?;
+    for (i, (path, e)) in previous.into_iter().enumerate() {
+        progress(facts.len() + i)?;
         let now = Now {
-            excluded: scan.excluded.contains(&path)
-                || (!s.advanced.include_bsa && e.source.in_archive),
+            excluded: !s.advanced.include_bsa && e.source.in_archive,
             unread: false,
             winner: false,
             uncertain: false,
@@ -429,6 +451,7 @@ pub(super) fn build(
             _ => unreachable!(),
         }
     }
+    c.phase("Planning edits", total, total);
     plan.writes
         .sort_unstable_by_key(|w| std::cmp::Reverse(w.memory));
     if let Some(trial) = &c.trial {

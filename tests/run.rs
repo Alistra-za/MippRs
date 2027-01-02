@@ -87,12 +87,12 @@ fn turning_a_part_off_asks() {
 }
 
 #[test]
-fn arrays_and_volumes_are_listed_and_previous_results_stay() {
+fn arrays_and_volumes_are_listed_and_replace_ordinary_results() {
     use texcore::dds::{dds_bytes, DdsDesc, Format, ResolvedHeader};
 
     let g = Game::new();
     g.run();
-    let previous = fs::read(g.out(A)).unwrap();
+    assert!(g.out(A).exists() && g.out(B).exists());
     let mut array = dds_bytes(
         &DdsDesc {
             width: 4,
@@ -108,15 +108,26 @@ fn arrays_and_volumes_are_listed_and_previous_results_stay() {
     volume[132..136].copy_from_slice(&4u32.to_le_bytes());
     array.extend_from_within(148..);
     array[140..144].copy_from_slice(&2u32.to_le_bytes());
-    write(g.high().join(A), array);
+    write(g.high().join(A), &array);
     write(g.low().join(B), volume);
-    let done = g.run();
-    assert_eq!(fs::read(g.out(A)).unwrap(), previous);
+    broken_junction(&g.high().join("meshes"), &g.dir.path().join("missing"));
+    let done = g.answer("meshes", 0);
+    assert!(!g.out(A).exists() && !g.out(B).exists());
     assert!(!done.contains("a look"), "{done}");
     let report = g.report();
     assert!(report.contains("0 errors"), "{report}");
     assert!(report.contains(&format!("not an ordinary texture (2)\n{A}\n{B}")));
     assert!(!report.contains(Skip::Unread.text()));
+
+    write(g.high().join(A), dds(32));
+    g.run();
+    fs::remove_file(g.high().join(A)).unwrap();
+    write(g.low().join(A), array);
+    g.run();
+    assert_eq!(dimensions(g.out(A)), (32, 6));
+    assert!(g
+        .report()
+        .contains("The earlier source could not be checked."));
 }
 
 #[test]
@@ -330,6 +341,34 @@ fn cancel_keeps_what_is_written_and_goes_on() {
 }
 
 #[test]
+fn planning_reports_progress_without_a_trial() {
+    static READY: AtomicBool = AtomicBool::new(false);
+    static RESUME: AtomicBool = AtomicBool::new(false);
+    let mut g = Game::new();
+    g.run();
+    fs::remove_file(g.high().join(A)).unwrap();
+    g.host.free_space = |_| {
+        READY.store(true, Ordering::Release);
+        while !RESUME.load(Ordering::Acquire) {
+            std::thread::yield_now();
+        }
+        Some(u64::MAX)
+    };
+    let w = g.start();
+    while !READY.load(Ordering::Acquire) {
+        assert!(matches!(w.status(), Status::Running { .. }));
+        std::thread::yield_now();
+    }
+    let status = w.status();
+    RESUME.store(true, Ordering::Release);
+    assert!(
+        matches!(&status, Status::Running { phase, done: 3, total: 3 } if phase == "Planning edits"),
+        "{status:?}"
+    );
+    done(&w);
+}
+
+#[test]
 fn too_little_space_writes_nothing() {
     let mut g = Game::new();
     g.run();
@@ -341,6 +380,26 @@ fn too_little_space_writes_nothing() {
     );
     assert_eq!(dimensions(g.out(A)), (32, 6));
     assert!(g.out(B).exists());
+}
+
+#[test]
+fn a_panic_after_publishing_asks_for_a_restart_and_recovers_ownership() {
+    let mut g = Game::new();
+    g.s.advanced.threads = 1;
+    g.host.free_space = |_| {
+        mipprs::output::on_step("published", |_| panic!("interrupted"));
+        Some(u64::MAX)
+    };
+    let status = wait(&g.start());
+    assert!(
+        matches!(&status, Status::Failed(text) if text.contains("press Start again")),
+        "{status:?}"
+    );
+    assert_eq!(dimensions(g.out(C)), (64, 7));
+    g.host.free_space = |_| Some(u64::MAX);
+    write(g.high().join(C), dds(32));
+    g.run();
+    assert_eq!(dimensions(g.out(C)), (32, 6));
 }
 
 #[test]
@@ -411,6 +470,40 @@ fn archives_can_be_left_out() {
 }
 
 #[test]
+fn a_lower_archive_does_not_exclude_a_missing_loose_mod() {
+    let mut g = Game::new();
+    g.s.advanced.include_bsa = false;
+    write(g.high().join(C), dds(32));
+    g.run();
+    assert_eq!(dimensions(g.out(C)), (32, 6));
+    fs::rename(g.high(), g.dir.path().join("saved")).unwrap();
+    g.answer("High", 0);
+    assert_eq!(dimensions(g.out(C)), (32, 6));
+    write(g.s.instance.join(LIST), "-High\n+Low");
+    g.run();
+    assert!(!g.out(C).exists());
+}
+
+#[test]
+fn a_listed_archive_entry_is_here_even_if_its_data_is_truncated() {
+    let g = Game::new();
+    g.run();
+    write(g.s.instance.join("profiles/Default/plugins.txt"), "");
+    let mut bytes = fs::read(g.bsa()).unwrap();
+    bytes.pop();
+    write(g.bsa(), bytes);
+    let bsa = vfs::bsa::Bsa::open(&g.bsa()).unwrap();
+    assert!(bsa.read(&bsa.entries[0]).is_err());
+    g.run();
+    assert!(
+        g.report().contains("The earlier source is still there."),
+        "{}",
+        g.report()
+    );
+    assert!(g.out(C).exists());
+}
+
+#[test]
 fn face_tints_are_resized_without_a_mesh() {
     let mut g = Game::new();
     g.resize();
@@ -449,6 +542,43 @@ fn the_report_names_each_reason() {
     }
     assert_eq!(text.matches("textures/free").count(), 200);
     assert_eq!(fs::read(g.out(B)).unwrap(), b"my file");
+}
+
+#[test]
+fn an_excluded_normal_makes_the_same_mips_and_key_as_bake_off() {
+    let mut g = Game::new();
+    let mask = "textures/mask.dds";
+    let normal = "textures/pbr/rock_n.dds";
+    write(
+        g.low().join("meshes/other.nif"),
+        mesh(&["", normal, "", "", "", mask]),
+    );
+    let mut bytes = dds(16);
+    bytes[128..].as_chunks_mut::<4>().0.fill([70, 220, 30, 190]);
+    write(g.high().join(mask), &bytes);
+    write(g.low().join(normal), dds(16));
+    g.s.pbr = false;
+    let status = g.run();
+    assert!(!status.contains("a look"), "{}", g.report());
+    assert_eq!(fs::read(g.out(mask)).unwrap()[bytes.len() + 1], 220);
+    g.s.bake = false;
+    g.host.free_space = |_| Some(2_000_000_000);
+    g.run();
+    g.host.free_space = |_| Some(u64::MAX);
+    g.s.pbr = true;
+    g.s.bake = true;
+    let held = lock(&g.low().join(normal));
+    g.run();
+    assert!(g.report().contains(&format!("{mask} —")), "{}", g.report());
+    assert!(g.report().contains("Files kept"));
+    drop(held);
+
+    fs::remove_file(g.low().join(normal)).unwrap();
+    archive(&g.bsa(), normal, 16);
+    g.s.advanced.include_bsa = false;
+    g.host.free_space = |_| Some(2_000_000_000);
+    assert!(!g.run().contains("a look"), "{}", g.report());
+    assert!(g.report().contains("3 up to date"));
 }
 
 #[test]
@@ -510,6 +640,28 @@ fn a_mod_name_case_change_does_not_hide_a_missing_mod() {
     write(g.s.instance.join(LIST), "+HIGH\n+Low");
     g.answer("HIGH", 0);
     assert_eq!(dimensions(g.out(A)), (32, 6));
+}
+
+#[test]
+fn bad_pbr_files_are_gaps_but_do_not_hide_deleted_textures() {
+    let g = Game::new();
+    g.run();
+    let json = g.low().join("PBRNifPatcher/bad.JSON");
+    write(&json, b"{");
+    fs::remove_file(g.low().join(B)).unwrap();
+    g.answer("bad.JSON", 0);
+    assert!(g.report().contains("bad.JSON"));
+    assert!(!g.out(B).exists());
+
+    write(g.low().join(B), dds(16));
+    g.run();
+    fs::remove_file(g.low().join(B)).unwrap();
+    broken_junction(
+        &g.low().join("PBRNifPatcher/sub"),
+        &g.dir.path().join("missing"),
+    );
+    g.answer("sub", 0);
+    assert!(g.out(B).exists());
 }
 
 #[test]
