@@ -1,4 +1,4 @@
-//! Name and version in the exe's Windows properties, made with the Windows SDK's rc.exe. Without it the build only warns.
+//! Icon, name and version in the exe's Windows properties, made with the Windows SDK's rc.exe. Without it the build only warns.
 use std::path::PathBuf;
 use std::process::Command;
 use std::{env, fs};
@@ -16,16 +16,19 @@ fn rc_exe() -> Option<PathBuf> {
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=assets/mipprs.ico");
     let Some(rc) = rc_exe() else {
-        println!("cargo:warning=rc.exe not found, mipprs.exe gets no version information");
+        println!("cargo:warning=rc.exe not found, mipprs.exe gets no icon or version information");
         return;
     };
     let version = env::var("CARGO_PKG_VERSION").unwrap();
     let numbers = format!("{},0", version.replace('.', ","));
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    fs::copy("assets/mipprs.ico", out.join("mipprs.ico")).unwrap();
     let (script, res) = (out.join("mipprs.rc"), out.join("mipprs.res"));
     let text = format!(
-        r#"1 VERSIONINFO
+        r#"1 ICON "mipprs.ico"
+1 VERSIONINFO
 FILEVERSION {numbers}
 PRODUCTVERSION {numbers}
 FILEOS 0x40004
@@ -52,6 +55,7 @@ END
 "#
     );
     fs::write(&script, text).unwrap();
+    // rc.exe looks for the icon beside its script.
     let done = Command::new(rc)
         .args(["/nologo", "/fo"])
         .arg(&res)

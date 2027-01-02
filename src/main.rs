@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 
 use eframe::egui::{self, CentralPanel, ViewportBuilder, ViewportCommand, ViewportId};
 use mipprs::run::{Host, Worker};
@@ -120,6 +121,7 @@ fn free_space_uses_the_parent_only_for_a_missing_folder() {
 
 struct Window {
     screen: Screen,
+    icon: Arc<egui::IconData>,
     config_path: Option<PathBuf>,
 }
 
@@ -149,6 +151,7 @@ impl eframe::App for Window {
                 id,
                 ViewportBuilder::default()
                     .with_title("Rules")
+                    .with_icon(self.icon.clone())
                     .with_inner_size([1040., 820.])
                     .with_min_inner_size([1040., 200.]),
                 |ui, _| {
@@ -164,8 +167,13 @@ impl eframe::App for Window {
 }
 
 fn main() -> eframe::Result {
+    let icon = Arc::new(
+        eframe::icon_data::from_png_bytes(include_bytes!("../assets/mipprs-256.png"))
+            .expect("the icon is a valid PNG"),
+    );
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
+            .with_icon(icon.clone())
             .with_inner_size([760., 720.])
             .with_min_inner_size([760., 200.])
             .with_max_inner_size([760., 10_000.])
@@ -185,6 +193,7 @@ fn main() -> eframe::Result {
             let runner = worker(Path::new(&local_data), &path);
             Ok(Box::new(Window {
                 screen: Screen::open(&path, inside_mo2(), Available::ALL, Box::new(runner)),
+                icon,
                 config_path: Some(path),
             }))
         }),
@@ -206,6 +215,7 @@ fn edit_rules_restores_and_focuses_an_open_window_once() {
     );
     let window = Window {
         screen,
+        icon: Arc::default(),
         config_path: None,
     };
     let mut frame = eframe::Frame::_new_kittest();
