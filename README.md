@@ -27,8 +27,9 @@ in that rule. To compress only normal maps, leave compression off in the main wi
 set **Compression** to **On** for **Normal maps** in **All textures**.
 The Include switches still apply.
 
-If a main switch is off and a previous result would lose that part because it is off for that
-texture, MippRs asks first. **Keep** turns the main switch on for this run. Rules still apply.
+MippRs asks before dropping an earlier edit only if turning the main switch back on would
+restore that edit for at least one affected texture. **Keep** turns the switch on for this run.
+Rules still apply.
 
 MippRs saves `mippr.toml` and `mippr-report.txt` beside the program.
 Set `summary_first = true` in `mippr.toml` to see the plan and choose **Write** or **Cancel**.

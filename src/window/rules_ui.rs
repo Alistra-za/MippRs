@@ -379,7 +379,7 @@ impl Columns {
                 {
                     line.max = None;
                 }
-                self.values(ui, line, all);
+                self.values(ui, line, all, &unused);
                 if ui
                     .add_enabled(can_remove, Button::new("×").min_size(vec2(REMOVE, 26.)))
                     .accessible_name(format!("Remove {name}"))
@@ -404,7 +404,7 @@ impl Columns {
         }
     }
 
-    fn values(&self, ui: &mut Ui, line: &mut Line, all: Option<&Rule>) {
+    fn values(&self, ui: &mut Ui, line: &mut Line, all: Option<&Rule>, unused: &[Option<Type>]) {
         let name = type_name(line.ty);
         let use_part = |ui: &mut Ui, field: &str, value: &mut Option<bool>, tip: &str| {
             combo(
@@ -424,14 +424,30 @@ impl Columns {
             )
             .on_hover_text(tip);
         };
-        let effective = line.with_defaults(all, line.ty);
+        let covered = Type::ALL.into_iter().filter(|&ty| match line.ty {
+            Some(own) => ty == own,
+            None => unused.contains(&Some(ty)),
+        });
+        let mut resize = false;
+        let mut mips = false;
+        let mut bake = false;
+        let mut fill = false;
+        for ty in covered {
+            let effective = line.with_defaults(all, Some(ty));
+            resize |= effective.resize.unwrap_or(self.resize);
+            if effective.mips.unwrap_or(self.mips) {
+                mips = true;
+                bake |= ty.bakes() && !effective.bake_off;
+                fill |= ty.is_colour() && !effective.fill_off;
+            }
+        }
         use_part(
             ui,
             "resize",
             &mut line.resize,
             "On works even when the main window has resizing off.",
         );
-        dim(ui, effective.resize.unwrap_or(self.resize), |ui| {
+        dim(ui, resize, |ui| {
             combo(
                 ui,
                 &format!("{name} max"),
@@ -456,7 +472,6 @@ impl Columns {
             &mut line.mips,
             "On works even when the main window has mipmaps off.",
         );
-        let mips = effective.mips.unwrap_or(self.mips);
         dim(ui, mips, |ui| {
             combo(
                 ui,
@@ -491,7 +506,7 @@ impl Columns {
         if let Some(on) = self.bake {
             switch(
                 "bake",
-                mips && on && !effective.bake_off && line.ty.is_none_or(Type::bakes),
+                on && bake,
                 &mut line.bake_off,
                 "Choose whether to bake normals into roughness.",
             );
@@ -499,7 +514,7 @@ impl Columns {
         if let Some(on) = self.fill {
             switch(
                 "fill",
-                mips && on && !effective.fill_off,
+                on && fill,
                 &mut line.fill_off,
                 "Choose whether to fill colour behind transparency.",
             );

@@ -92,6 +92,70 @@ fn turning_a_part_off_asks() {
 }
 
 #[test]
+fn keep_restores_resize_when_only_the_primary_type_has_resize_on() {
+    let mut g = Game::new();
+    g.run();
+    fs::copy(g.out(A), g.high().join(A)).unwrap();
+    write(g.low().join("meshes/a.nif"), mesh(&[A, A]));
+    let mut all = g.s.rules.pop().unwrap();
+    g.resize();
+    g.s.mips = false;
+    g.answer("mipmaps", 1);
+    assert_eq!(dimensions(g.out(A)), (16, 5));
+
+    g.s.resize = false;
+    all.lines.push(Line {
+        ty: Some(Type::Colour),
+        resize: Some(true),
+        ..Line::default()
+    });
+    g.s.rules.push(all);
+    g.answer("smaller textures", 0);
+    assert_eq!(dimensions(g.out(A)), (16, 5));
+}
+
+#[test]
+fn a_rule_turning_mips_off_does_not_ask() {
+    let mut g = Game::new();
+    g.s.mips = false;
+    g.s.rules[0].matches = Match::Texture(A.into());
+    g.s.rules[0].lines[0].mips = Some(true);
+    assert!(g.run().starts_with("1 texture changed"));
+    g.s.rules[0].lines[0].mips = Some(false);
+    g.run();
+    assert!(!g.out(A).exists());
+}
+
+#[test]
+fn sources_updated_with_complete_mips_do_not_ask() {
+    let mut g = Game::new();
+    g.run();
+    for path in [A, B, C] {
+        fs::copy(g.out(path), g.high().join(path)).unwrap();
+    }
+    g.s.mips = false;
+    g.run();
+    assert!(!g.out(A).exists());
+}
+
+#[test]
+fn keeping_a_smaller_size_depends_on_keeping_mips() {
+    let mut g = Game::new();
+    g.resize();
+    g.run();
+    assert_eq!(dimensions(g.out(A)), (16, 5));
+    g.s.mips = false;
+    g.s.resize = false;
+    let mut w = g.start();
+    ask(&mut w, "mipmaps", 0);
+    ask(&mut w, "smaller textures", 0);
+    done(&w);
+    assert_eq!(dimensions(g.out(A)), (16, 5));
+    g.answer("mipmaps", 1);
+    assert!(!g.out(A).exists());
+}
+
+#[test]
 fn compress_only_normals_and_repeat_without_a_question() {
     let mut g = Game::new();
     g.s.mips = false;

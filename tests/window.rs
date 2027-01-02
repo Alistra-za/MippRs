@@ -1034,7 +1034,7 @@ fn a_broken_config_offers_try_again_and_is_kept() {
 
 fn rules(app: App) -> Window {
     builder()
-        .with_size([960., 640.])
+        .with_size([960., 760.])
         .build_ui_state(|ui, app| app.rules_ui(ui), app)
 }
 
@@ -1291,6 +1291,56 @@ fn off_parts_are_marked_and_editable() {
 }
 
 #[test]
+fn all_types_uses_the_defaults_of_only_the_types_it_covers() {
+    let trial = Trial::new();
+    let mut app = trial.ready();
+    let s = &mut app.config.settings;
+    s.mips = false;
+    let all = s.rules.last_mut().unwrap();
+    all.lines.push(Line {
+        ty: Some(Type::Normal),
+        resize: Some(true),
+        mips: Some(true),
+        ..Line::default()
+    });
+    let mut h = rules(app);
+    let check = |h: &Window, field: &str, alpha| {
+        let name = format!("All types {field}");
+        let text = text_in(h, h.get_by_label(&name).rect());
+        assert_eq!(text.fallback_color.a(), alpha, "{name}");
+    };
+    for field in ["max", "min", "build"] {
+        check(&h, field, 255);
+    }
+    check(&h, "bake", 115);
+    check(&h, "fill", 115);
+
+    let rules = &mut h.state_mut().config.settings.rules;
+    rules[0].lines.push(Line {
+        ty: Some(Type::Normal),
+        ..Line::default()
+    });
+    h.run();
+    for field in ["max", "min", "build"] {
+        check(&h, field, 115);
+    }
+
+    let all = h.state_mut().config.settings.rules.last_mut().unwrap();
+    all.lines[0].bake_off = true;
+    all.lines[0].fill_off = true;
+    for ty in [Type::Complex, Type::PbrColour] {
+        all.lines.push(Line {
+            ty: Some(ty),
+            mips: Some(true),
+            ..Line::default()
+        });
+    }
+    h.run();
+    check(&h, "bake", 255);
+    check(&h, "fill", 255);
+}
+
+#[test]
 fn rule_columns_line_up_with_long_values() {
     let trial = Trial::new();
     let mut app = trial.ready();
@@ -1337,7 +1387,14 @@ fn rule_columns_line_up_with_long_values() {
         assert!((x - right).abs() <= 1., "{name}: {x} vs {right}");
     }
     click(&mut h, "Skin");
-    for (name, alpha) in [("Colour bake", 115), ("RMAOS bake", 255)] {
+    for (name, alpha) in [
+        ("Colour bake", 115),
+        ("RMAOS bake", 255),
+        ("Colour fill", 255),
+        ("PBR colour fill", 255),
+        ("Normal maps fill", 115),
+        ("RMAOS fill", 115),
+    ] {
         assert_eq!(
             text_in(&h, h.get_by_label(name).rect()).fallback_color.a(),
             alpha,
@@ -1503,7 +1560,7 @@ fn main_pictures() {
         assert_eq!(image.dimensions(), (760, 720));
         image.save(dir.join(file)).unwrap();
     }
-    let mut h = builder().with_size([960., 640.]).wgpu().build_ui_state(
+    let mut h = builder().with_size([960., 760.]).wgpu().build_ui_state(
         |ui, app| {
             ui.painter()
                 .rect_filled(ui.ctx().content_rect(), 0., ui.visuals().panel_fill);

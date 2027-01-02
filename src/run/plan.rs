@@ -209,39 +209,62 @@ fn parts(
     c: &Control,
     previous: &HashMap<String, Entry>,
     facts: &[Fact],
-    edits: &[Edit],
-) -> Result<bool, String> {
-    let mut mips = false;
-    let mut resize = false;
-    let mut compress = false;
-    let matcher = rules::Matcher::new(&s.rules).map_err(|bad| bad.message)?;
-    for (fact, edit) in facts.iter().zip(edits) {
-        let Some(old) = previous.get(&fact.path) else {
-            continue;
-        };
-        if !fact.named || excluded(fact, s) || fact.levels.is_empty() {
-            continue;
-        }
-        let line = matcher.effective(fact, fact.primary.unwrap_or(Type::Colour));
-        mips |= old.mips && edit.mips.is_none() && !line.mips.unwrap_or(s.mips);
-        resize |= old.resized && edit.to.is_none() && !line.resize.unwrap_or(s.resize);
-        compress |= old.compressed && !edit.compress && !line.compress.unwrap_or(s.compress);
+) -> Result<Vec<Edit>, String> {
+    let plan = |settings: &Settings| rules::plan(settings, facts).map_err(|bad| bad.message);
+    let mut edits = plan(s)?;
+    if previous.is_empty() {
+        return Ok(edits);
     }
-    let mut changed = false;
-    for (switch, name, lost) in [
-        (&mut s.mips, "mipmaps", mips),
-        (&mut s.resize, "smaller textures", resize),
-        (&mut s.compress, "compressed textures", compress),
-    ] {
-        if !*switch && lost {
-            *switch = c.ask(
+    let mut consider = |name: &str,
+                        switch: fn(&mut Settings) -> &mut bool,
+                        had: fn(&Entry) -> bool,
+                        has: fn(&Edit) -> bool|
+     -> Result<(), String> {
+        if *switch(s) {
+            return Ok(());
+        }
+        let mut lost = facts
+            .iter()
+            .enumerate()
+            .filter(|&(i, fact)| {
+                fact.named
+                    && !excluded(fact, s)
+                    && !fact.levels.is_empty()
+                    && !has(&edits[i])
+                    && previous.get(&fact.path).is_some_and(had)
+            })
+            .peekable();
+        if lost.peek().is_none() {
+            return Ok(());
+        }
+        let mut trial = s.clone();
+        *switch(&mut trial) = true;
+        let next = plan(&trial)?;
+        if lost.any(|(i, _)| has(&next[i]))
+            && c.ask(
                 format!("This removes the {name} from your last run. Keep them too?"),
                 &["Keep", "Remove", "Cancel"],
-            )? == 0;
-            changed |= *switch;
+            )? == 0
+        {
+            *s = trial;
+            edits = next;
         }
-    }
-    Ok(changed)
+        Ok(())
+    };
+    consider("mipmaps", |s| &mut s.mips, |e| e.mips, |e| e.mips.is_some())?;
+    consider(
+        "smaller textures",
+        |s| &mut s.resize,
+        |e| e.resized,
+        |e| e.to.is_some(),
+    )?;
+    consider(
+        "compressed textures",
+        |s| &mut s.compress,
+        |e| e.compressed,
+        |e| e.compress,
+    )?;
+    Ok(edits)
 }
 
 struct Inputs<'a> {
@@ -358,11 +381,8 @@ pub(super) fn build(
         .iter_mut()
         .map(|t| std::mem::replace(&mut t.fact, Fact::unread()))
         .collect();
-    let mut edits = rules::plan(s, &facts).map_err(|bad| bad.message)?;
     let mut previous: HashMap<_, _> = out.entries().into_iter().collect();
-    if !previous.is_empty() && parts(s, c, &previous, &facts, &edits)? {
-        edits = rules::plan(s, &facts).map_err(|bad| bad.message)?;
-    }
+    let mut edits = parts(s, c, &previous, &facts)?;
     let inputs = Inputs {
         found: &scan.found,
         headers: &headers,
