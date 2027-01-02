@@ -96,12 +96,12 @@ pub fn plain_grey(bytes: &[u8]) -> Result<bool, String> {
     let dds = read_dds_header(bytes, bytes.len() as u64).map_err(|e| e.to_string())?;
     let mut allowance = u64::from(dds.width) * u64::from(dds.height) / 1000;
     for strip in strips(bytes, &dds, 0) {
-        for [r, g, b, a] in strip? {
+        for [r, g, b, _] in strip? {
             let range = r.max(g).max(b) - r.min(g).min(b);
-            if a < 250 || range > 24 || (range > 8 && allowance == 0) {
-                return Ok(false);
-            }
-            if range > 8 {
+            if range > 16 {
+                if range > 40 || allowance == 0 {
+                    return Ok(false);
+                }
                 allowance -= 1;
             }
         }

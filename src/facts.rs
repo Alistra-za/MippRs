@@ -579,6 +579,7 @@ impl Collector {
                         ..Shader::default()
                     },
                 };
+                let pbr_from_set = pbr && !shader.pbr();
                 if pbr {
                     shader.second |= TRUE_PBR;
                 }
@@ -605,9 +606,13 @@ impl Collector {
                     {
                         t.found.fact.red_only = false;
                         t.typed(3, pbr, Type::Shine, Some(Make::Stored));
-                    } else if shape.is_none() && pbr && !(landscape && slot == 3) {
+                    } else if shape.is_none() && pbr {
                         t.pbr_without_shape(slot as u32, name);
                     } else {
+                        // The original shape cannot tell us whether the set enables fuzz.
+                        if slot == 3 && pbr_from_set {
+                            t.found.fact.red_only = false;
+                        }
                         t.slot(shader, slot as u32, name);
                     }
                     t.link(&slots, shader, rows.textures.len());

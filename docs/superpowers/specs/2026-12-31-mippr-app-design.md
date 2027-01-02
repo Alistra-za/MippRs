@@ -48,7 +48,7 @@ Start checks the output folder and record. If the same list is still being read,
 3. **Plan.** `rules` decides per texture. Nothing to do means no file.
 4. **Space check.** The run stops before writing if the output drive lacks the planned bytes plus 2 GB. (Call)
 5. **Write.** Straight away. With `summary_first = true` the report shows the plan first and the window offers Write and Cancel.
-6. **Report.** Files changed, size before and after, and per reason what was skipped. If some files could not be read, the run goes on without asking and lists them in the report. The summary question and final message give the count in the same sentence as any results that need a look, with one reference to `mippr-report.txt`.
+6. **Report.** Start with status and sizes, then list planned or changed textures, removals, errors, gaps and files kept. Under “Left alone”, group skipped files by reason, with unused files last. List failed grey checks under “not plain grey, so not stored as BC4”. If some files could not be read, the run goes on without asking and lists them in the report. The summary question and final message give the count in the same sentence as any results that need a look, with one reference to `mippr-report.txt`.
 
 Start becomes Cancel while it runs, with phase, count and a bar. Cancel finishes the files in work, keeps what is written and says so. The next run goes on from there.
 
@@ -142,11 +142,11 @@ The author's mips are compressed as they are, or the rebuilt ones with *Rebuild 
 
 **Optimise grey maps (BC4)** is independent of Compress and takes priority over it. All presets leave it off. Every type must have Optimise on. BC4 stores only red and halves the size of BC7 blocks.
 
-1. Every use must read red alone. Accept slot 3 on vanilla shader types 3 and 7, landscape sets and True PBR shapes, except True PBR fuzz that may read green (SLSF2 bit 25 set without bit 24). On non-PBR shapes accept slot 5 environment masks except complex material and `_rfaos`, and slot 7 specular maps with model-space normals (SLSF1 bit 12) except hair. An unclear use rules it out.
+1. Every use must read red alone. Accept slot 3 on vanilla shader types 3 and 7, vanilla landscape sets and True PBR shapes, except True PBR fuzz that may read green (SLSF2 bit 25 set without bit 24). Exclude slot 3 when only the texture set supplies True PBR through `PBRTextureSets` or a `textures/pbr/` path in a TXST. On non-PBR shapes accept slot 5 environment masks except complex material and `_rfaos`, and slot 7 specular maps with model-space normals (SLSF1 bit 12) except hair. An unclear use rules it out.
 2. Accept only flat 2D BC7, BC3, BC2 or uncompressed three- or four-channel 8-bit textures without an sRGB tag.
-3. In every top-level texel alpha must reach 250. The largest difference between colour channels must be at most 8, allowing up to 24 in at most 0.1% of texels.
+3. In the top level, the largest difference between red, green and blue must be at most 16, allowing up to 40 in at most 0.1% of texels. Ignore alpha here. The complex material check already excludes black environment masks with height in alpha.
 
-Only check pixels for enabled candidates. Use the header cache, progress, cancellation and memory limits. List failed colour checks under “Left alone: not plain grey”. The same size limits as Compress apply after resize.
+Only check pixels for enabled candidates or to decide whether to offer Keep for a previously optimised map. Check only maps that pass the header rules and have no known answer. Ask about optimised grey maps before mipmaps and smaller textures, since making mips can depend on BC4. Use the header cache, progress, cancellation and memory limits. The same size limits as Compress apply after resize. If making a missing level requires BC4 and the requested size is too small for BC4, keep the original size and make the requested mips if BC4 is possible there.
 
 After deciding sizes, decode the levels needed for the edit once. Keep red as R8, add data mips or rebuild them as requested, drop levels for resize, then encode BC4 once at the selected quality. Convert existing mips unless rebuilding. Compare the decoded top level with red just before encoding. Below 30 dB PSNR, report the failure and write nothing.
 

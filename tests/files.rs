@@ -494,27 +494,39 @@ fn grey_candidates_are_flat_linear_colour_formats() {
 }
 
 #[test]
-fn grey_counts_only_top_level_noise_and_never_relaxes_alpha() {
+fn grey_counts_only_top_level_colour_noise() {
     let check = |count: usize, odd, n| {
-        let mut pixels = vec![[100, 108, 102, 250]; count];
+        let mut pixels = vec![[100, 116, 102, 255]; count];
         pixels[count - n..].fill(odd);
         let bytes = dds_bytes(
             &desc(Format::Rgba8, count as u32, 1),
-            &[pixels.concat(), vec![0; count / 2 * 4]],
+            &[pixels.concat(), [0, 255, 0, 255].repeat(count / 2)],
         )
         .unwrap();
         mipprs::files::plain_grey(&bytes).unwrap()
     };
-    assert!(check(1000, [99, 123, 110, 250], 1));
-    assert!(!check(999, [99, 108, 103, 255], 1));
-    assert!(!check(2000, [99, 124, 111, 255], 1));
-    assert!(!check(2000, [99, 99, 99, 249], 1));
-    assert!(!check(2000, [99, 108, 103, 255], 3));
+    assert!(check(1000, [100, 112, 104, 255], 1000));
+    assert!(!check(1000, [100, 120, 104, 255], 1000));
+    assert!(check(1000, [120, 100, 140, 255], 1));
+    assert!(!check(999, [100, 117, 103, 255], 1));
+    assert!(!check(2000, [141, 118, 100, 255], 1));
     let mut pixels = vec![[99, 99, 99, 255]; 512 * 512];
-    pixels[..262].fill([99, 108, 103, 255]);
-    for (alpha, ok) in [(250, true), (249, false)] {
-        pixels.last_mut().unwrap()[3] = alpha;
+    pixels[..262].fill([99, 116, 103, 255]);
+    for (green, ok) in [(115, true), (116, false)] {
+        pixels.last_mut().unwrap()[1] = green;
         let bytes = dds_bytes(&desc(Format::Rgba8, 512, 512), &[pixels.concat()]).unwrap();
         assert_eq!(mipprs::files::plain_grey(&bytes).unwrap(), ok);
     }
+}
+
+#[test]
+fn grey_ignores_alpha_along_the_border() {
+    let mut pixels = vec![[90, 90, 90, 255]; 128 * 128];
+    for (i, p) in pixels.iter_mut().enumerate() {
+        if matches!(i % 128, 0 | 127) || matches!(i / 128, 0 | 127) {
+            p[3] = 220;
+        }
+    }
+    let bytes = dds_bytes(&desc(Format::Rgba8, 128, 128), &[pixels.concat()]).unwrap();
+    assert!(mipprs::files::plain_grey(&bytes).unwrap());
 }

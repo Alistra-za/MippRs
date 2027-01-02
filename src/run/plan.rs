@@ -242,13 +242,14 @@ fn fill_facts(
 fn read_grey(
     c: &Control,
     s: &Settings,
-    files: &Files,
-    cache: &Heads,
+    (files, cache): (&Files, &Heads),
+    previous: &HashMap<String, Entry>,
     found: &[Found],
     headers: &mut [Option<Header>],
     facts: &mut [Fact],
 ) -> Result<(), String> {
     if !s.optimise
+        && !previous.values().any(|e| e.optimised)
         && !s
             .rules
             .iter()
@@ -262,7 +263,8 @@ fn read_grey(
     for (i, f) in facts.iter().enumerate() {
         if f.red_only && f.grey.is_none() && !f.levels.is_empty() {
             let header = headers[i].as_ref().unwrap();
-            if header.head.as_ref().unwrap().can_optimise() && matcher.optimise(f, s.optimise) {
+            let enabled = s.optimise || previous.get(&f.path).is_some_and(|e| e.optimised);
+            if header.head.as_ref().unwrap().can_optimise() && matcher.optimise(f, enabled) {
                 let memory = header
                     .bytes
                     .saturating_add(crate::files::strip_bytes(f.levels[0]));
@@ -365,6 +367,12 @@ fn parts(
         }
         Ok(())
     };
+    consider(
+        "optimised grey maps",
+        |s| &mut s.optimise,
+        |e| e.optimised,
+        |e| e.optimise,
+    )?;
     consider("mipmaps", |s| &mut s.mips, |e| e.mips, |e| e.mips.is_some())?;
     consider(
         "smaller textures",
@@ -377,12 +385,6 @@ fn parts(
         |s| &mut s.compress,
         |e| e.compressed,
         |e| e.compress,
-    )?;
-    consider(
-        "optimised grey maps",
-        |s| &mut s.optimise,
-        |e| e.optimised,
-        |e| e.optimise,
     )?;
     Ok(edits)
 }
@@ -514,12 +516,28 @@ pub(super) fn build(
         .map(|t| std::mem::replace(&mut t.fact, Fact::unread()))
         .collect();
     let was_on = s.optimise;
-    read_grey(c, s, files, &cache, &scan.found, &mut headers, &mut facts)?;
+    read_grey(
+        c,
+        s,
+        (files, &cache),
+        &previous,
+        &scan.found,
+        &mut headers,
+        &mut facts,
+    )?;
     c.phase("Planning edits", 0, 0);
     let mut edits = parts(s, c, &previous, &facts)?;
     if !was_on && s.optimise {
         // Keep turns the switch on for all textures, including new ones.
-        read_grey(c, s, files, &cache, &scan.found, &mut headers, &mut facts)?;
+        read_grey(
+            c,
+            s,
+            (files, &cache),
+            &previous,
+            &scan.found,
+            &mut headers,
+            &mut facts,
+        )?;
         edits = rules::plan(s, &facts).map_err(|bad| bad.message)?;
     }
     drop(cache);

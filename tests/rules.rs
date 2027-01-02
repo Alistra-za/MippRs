@@ -1109,3 +1109,38 @@ fn optimise_makes_mips_on_r8_even_when_the_source_cannot_make_them() {
     f.levels = vec![(64, 64)];
     assert!(!edit(&s, &f).changes());
 }
+
+#[test]
+fn a_missing_resize_level_too_small_for_bc4_keeps_the_top_and_adds_mips() {
+    let mut s = Settings {
+        optimise: true,
+        resize: true,
+        ..Settings::default()
+    };
+    s.sizes.insert(
+        Parallax,
+        Sizes {
+            max: HalfOwn,
+            min: 64,
+        },
+    );
+    let mut f = Fact {
+        red_only: true,
+        grey: Some(true),
+        mips_possible: false,
+        block: true,
+        ..texture(Parallax, 128)
+    };
+    let e = edit(&s, &f);
+    assert_eq!(e.to, None);
+    assert!(
+        e.optimise && e.mips.is_some() && e.skips.is_empty(),
+        "{e:?}"
+    );
+
+    f.levels.push((64, 64));
+    let e = edit(&s, &f);
+    assert_eq!(e.to, Some((64, 64)));
+    assert!(!e.optimise && e.mips.is_none());
+    assert!(e.skips.contains(&Skip::CompressTooSmall));
+}

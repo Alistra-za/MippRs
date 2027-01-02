@@ -1,4 +1,5 @@
 use super::{Plan, Settings};
+use crate::rules::Skip;
 use crate::settings::Family;
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::{self, Write};
@@ -63,12 +64,12 @@ impl Families {
 pub(super) struct Report {
     pub total: usize,
     pub current: usize,
-    pub removed: usize,
+    removed: Group,
     pub errors: usize,
     before: u64,
     after: u64,
     changes: Families,
-    skipped: BTreeMap<&'static str, Families>,
+    skipped: BTreeMap<(bool, &'static str), Families>,
     groups: BTreeMap<&'static str, Group>,
     attention: HashSet<String>,
     elsewhere: String,
@@ -87,7 +88,14 @@ pub(super) fn textures(n: usize) -> String {
 }
 impl Report {
     pub fn skipped(&mut self, reason: &'static str, family: Family, path: &str) {
-        self.skipped.entry(reason).or_default().add(family, path);
+        let last = reason == Skip::NotNamed.text();
+        self.skipped
+            .entry((last, reason))
+            .or_default()
+            .add(family, path);
+    }
+    pub fn removed(&mut self, path: &str) {
+        self.removed.add(path);
     }
     pub fn line(&mut self, reason: &'static str, line: impl fmt::Display) {
         self.groups.entry(reason).or_default().add(line);
@@ -194,23 +202,29 @@ impl Report {
                 text,
                 "{} changed ({summary}), {} removed, {} bytes before, {} bytes after",
                 self.written(),
-                self.removed,
+                self.removed.count,
                 self.before,
                 self.after
             )
             .unwrap();
             self.changes.show(&mut text, "Changed textures");
+            self.removed.show(&mut text, "Files removed");
             summary
         };
-        for (reason, group) in &self.skipped {
-            group.show(&mut text, reason);
-        }
-        for (reason, group) in &self.groups {
-            group.show(&mut text, reason);
+        for reason in ["Errors", "Gaps", "Files kept", "Normal maps"] {
+            if let Some(group) = self.groups.get(reason) {
+                group.show(&mut text, reason);
+            }
         }
         if !self.elsewhere.is_empty() {
             text.push_str("\nFiles kept elsewhere\n");
             text.push_str(&self.elsewhere);
+        }
+        if !self.skipped.is_empty() {
+            text.push_str("\nLeft alone\nMippRs skipped these files, or one of the steps for them. The reason stands above each list.\n");
+            for ((_, reason), group) in &self.skipped {
+                group.show(&mut text, reason);
+            }
         }
         texcore::dds::write_atomic(file, text.as_bytes())
             .map_err(|e| format!("Could not write {}. {e}", file.display()))?;

@@ -242,7 +242,7 @@ pub enum Skip {
 impl Skip {
     pub fn text(self) -> &'static str {
         match self {
-            Self::NotNamed => "no mesh, plugin or settings file names it",
+            Self::NotNamed => "Nothing uses these files, so their mips were not checked",
             Self::PbrOff | Self::ComplexOff => "switched off under Textures",
             Self::Unread => "it could not be read",
             Self::Unclear => "its use is unclear, so its mips were left alone",
@@ -253,7 +253,7 @@ impl Skip {
             Self::NoStoredMip => "it holds no small enough mip, and making mips is off for it",
             Self::Gradient => "a colour gradient, compression would show as bands",
             Self::CompressTooSmall => "too small to compress",
-            Self::NotGrey => "Left alone: not plain grey",
+            Self::NotGrey => "not plain grey, so not stored as BC4",
             Self::CompressSides => "its sides are not multiples of 4, so it cannot be compressed",
         }
     }
@@ -439,17 +439,21 @@ fn plan_one(
         }
     }
     let grey = fact.grey.filter(|_| matcher.optimise(fact, s.optimise));
-    let can_make = fact.mips_possible || grey == Some(true) && compression(s, fact, target).is_ok();
-    if edit.mips.is_some() && !can_make {
+    if target != top {
+        let can_make_target = edit.mips.is_some()
+            && (fact.mips_possible || grey == Some(true) && compression(s, fact, target).is_ok());
+        if can_make_target || fact.levels.contains(&target) {
+            edit.to = Some(target);
+        }
+    }
+    let result = compression(s, fact, edit.to.unwrap_or(top));
+    edit.optimise = grey == Some(true) && result.is_ok();
+    if edit.mips.is_some() && !fact.mips_possible && !edit.optimise {
         edit.mips = None;
         edit.skips.push(Skip::Format);
     }
-    if target != top {
-        if edit.mips.is_some() || fact.levels.contains(&target) {
-            edit.to = Some(target);
-        } else {
-            edit.skips.push(Skip::NoStoredMip);
-        }
+    if target != top && edit.to.is_none() && edit.mips.is_none() {
+        edit.skips.push(Skip::NoStoredMip);
     }
     if grey == Some(false) {
         edit.skips.push(Skip::NotGrey);
@@ -457,10 +461,9 @@ fn plan_one(
     if grey == Some(true)
         || line.compress.unwrap_or(s.compress) && fact.compressible && fact.primary.is_some()
     {
-        if let Err(reason) = compression(s, fact, edit.to.unwrap_or(top)) {
+        if let Err(reason) = result {
             edit.skips.push(reason);
         } else {
-            edit.optimise = grey == Some(true);
             edit.compress = !edit.optimise;
         }
     }

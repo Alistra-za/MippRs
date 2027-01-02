@@ -369,6 +369,8 @@ fn records_name_and_type() {
     ]);
     let fs = s.collect(&[]);
     assert!(fs[4].fact.red_only);
+    s.records[0].texture = "textures/pbr/rock.dds".into();
+    assert!(!s.collect(&[])[4].fact.red_only);
     assert!(!fs[2].fact.red_only);
     for (i, (ty, make)) in [
         (Colour, Some(M::Colour)),
@@ -578,7 +580,7 @@ fn mesh(path: &str, sig: &str) -> MeshRecord {
 
 #[test]
 fn a_swap_goes_on_its_shape() {
-    let mut s = Scan::new(&["a", "b", "c"]);
+    let mut s = Scan::new(&["a", "b", "c", "height", "detail"]);
     let mut m = mesh("meshes/a.nif", "ARMA");
     for (id, index, path) in [(1, Some(8), "a"), (2, None, "b"), (3, Some(20), "c")] {
         m.swaps.push(ShapeSwap {
@@ -628,6 +630,20 @@ fn a_swap_goes_on_its_shape() {
     assert!(fs[1].fact.kinds.contains(&Skin));
     check(&fs[2], Some(Colour), Some(M::Colour), Probe::None);
     assert_eq!(fs[2].fact.alpha, Data);
+
+    s.records.push(record("height", "TXST", "TX04", 1));
+    s.records.push(RecordTexture {
+        edid: Some("Foo".into()),
+        ..record("detail", "TXST", "TX04", 2)
+    });
+    s.sets
+        .files
+        .push(file(PbrKind::TextureSet, "Foo", json!({})));
+    let fs = s.collect(&[]);
+    for t in &fs[3..] {
+        check(t, Some(Parallax), Some(M::Stored), Probe::None);
+        assert_eq!(t.fact.red_only, t.fact.path == "height");
+    }
 }
 
 #[test]

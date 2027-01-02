@@ -621,7 +621,7 @@ fn apply(
     for (i, path) in plan.remove.iter().enumerate() {
         c.check()?;
         match out.remove(path) {
-            Ok(Gone::Removed) => report.removed += 1,
+            Ok(Gone::Removed) => report.removed(path),
             Ok(Gone::Foreign(why)) => report.kept(path, &s.output.join(path), &why),
             Ok(Gone::Kept { at, why }) => report.moved(path, &at, &why),
             Err(e) => {

@@ -1075,29 +1075,55 @@ fn face_tints_are_resized_without_a_mesh() {
 
 #[test]
 fn the_report_names_each_reason() {
-    let g = Game::new();
+    let mut g = Game::new();
     g.run();
+    assert!(!g.report().contains("Left alone"));
     write(g.out(B), b"my file");
     write(g.low().join(B), dds(64));
     write(g.high().join(A), b"bad");
+    write(g.high().join(C), dds(4));
+    write(g.low().join("textures/other.dds"), dds(16));
     for i in 0..205 {
         write(g.low().join(format!("textures/free{i}.dds")), b"");
     }
     write(g.high().join("PBRTextureSets/bad.json"), b"{");
-    g.run();
+    g.s.advanced.summary_first = true;
+    let mut w = g.start();
+    assert!(matches!(wait(&w), Status::Ask { .. }));
+    let preview = g.report();
+    w.answer(0);
+    done(&w);
     let text = g.report();
-    for part in [
-        A,
-        B,
-        "did not write this file",
-        "bad.json",
-        Skip::NotNamed.text(),
-        "5 more",
-        "bytes",
+    for (report, changed, removed) in [
+        (&preview, "Planned changes", "Files to remove"),
+        (&text, "Changed textures", "Files removed"),
     ] {
-        assert!(text.contains(part), "missing {part}");
+        let mut rest = report.as_str();
+        for part in [
+            "bytes before",
+            changed,
+            "textures/other.dds",
+            removed,
+            C,
+            "Errors (1)",
+            A,
+            "Gaps (1)",
+            "bad.json",
+            "Files kept",
+            "\nLeft alone\nMippRs skipped these files, or one of the steps for them. The reason stands above each list.\n",
+            Skip::Unread.text(),
+            "Nothing uses these files, so their mips were not checked (205)\n\nVanilla (205)",
+        ] {
+            rest = rest
+                .split_once(part)
+                .unwrap_or_else(|| panic!("missing or misplaced {part}"))
+                .1;
+        }
+        assert_eq!(report.matches("\nLeft alone\n").count(), 1);
+        assert_eq!(rest.matches("textures/free").count(), 200);
+        assert!(rest.ends_with("and 5 more\n"));
     }
-    assert_eq!(text.matches("textures/free").count(), 200);
+    assert!(text.contains(B) && text.contains("did not write this file"));
     assert_eq!(fs::read(g.out(B)).unwrap(), b"my file");
 }
 
@@ -1560,11 +1586,11 @@ fn optimise_checks_only_candidates_and_remembers_each_answer() {
     assert!(g.report().contains("Optimise off, on in rules"));
     assert!(g
         .report()
-        .contains("Left alone: not plain grey (1)\n\nVanilla (1)\ntextures/b.dds"));
+        .contains("not plain grey, so not stored as BC4 (1)\n\nVanilla (1)\ntextures/b.dds"));
     assert_eq!(cache().matches("\"grey\":").count(), 2);
     let held = lock(&g.high().join(B));
     g.run();
-    assert!(g.report().contains("Left alone: not plain grey"));
+    assert!(g.report().contains("not plain grey, so not stored as BC4"));
     drop(held);
     g.s.rules.last_mut().unwrap().lines.pop();
     g.answer("optimised grey maps", 0);
@@ -1581,6 +1607,111 @@ fn optimise_checks_only_candidates_and_remembers_each_answer() {
     g.s.optimise = true;
     g.run();
     assert!(g.out(B).exists(), "{}", g.report());
+}
+
+#[test]
+fn grey_masks_can_have_alpha_but_black_with_height_stays_complex() {
+    let mut g = Game::new();
+    g.s.mips = false;
+    g.s.optimise = true;
+    for (name, path, value) in [("a", A, 70), ("b", B, 0)] {
+        let mut bytes = dds(128);
+        bytes[128..]
+            .as_chunks_mut::<4>()
+            .0
+            .fill([value, value, value, 128]);
+        write(g.high().join(path), bytes);
+        write(
+            g.low().join(format!("meshes/{name}.nif")),
+            mesh(&["", "", "", "", "", path]),
+        );
+    }
+    g.run();
+    assert!(!g.out(B).exists());
+    let cache = fs::read_to_string(g.host.data.join("heads.json")).unwrap();
+    assert_eq!(cache.matches("\"complex\":true").count(), 1);
+    assert_eq!(cache.matches("\"grey\":").count(), 1);
+    assert!(g.out(A).exists(), "{}", g.report());
+}
+
+#[test]
+fn keep_checks_only_changed_previous_grey_maps_before_asking() {
+    let mut g = Game::new();
+    g.s.mips = false;
+    g.s.optimise = true;
+    let mut grey = dds(128);
+    grey[128..].as_chunks_mut::<4>().0.fill([70, 70, 70, 255]);
+    write(g.low().join(B), &grey);
+    write(g.low().join("meshes/b.nif"), mesh(&["", "", "", "", "", B]));
+    g.run();
+    assert!(g.out(B).exists());
+
+    g.s.optimise = false;
+    write(g.high().join(B), &grey);
+    write(g.high().join(A), &grey);
+    write(g.low().join("meshes/a.nif"), mesh(&["", "", "", "", "", A]));
+    let mut w = g.start();
+    let status = wait(&w);
+    assert!(
+        matches!(status, Status::Ask { ref text, .. } if text.contains("optimised grey maps")),
+        "{status:?}"
+    );
+    let cache = || fs::read_to_string(g.host.data.join("heads.json")).unwrap();
+    assert_eq!(cache().matches("\"grey\":").count(), 1);
+    w.answer(0);
+    done(&w);
+    assert!(g.out(A).exists() && g.out(B).exists());
+    assert_eq!(cache().matches("\"grey\":").count(), 2);
+
+    let mut colour = dds(256);
+    colour[128..]
+        .as_chunks_mut::<4>()
+        .0
+        .fill([10, 100, 10, 255]);
+    for path in [A, B] {
+        write(g.high().join(path), &colour);
+    }
+    g.run();
+    assert!(!g.out(A).exists() && !g.out(B).exists());
+    assert_eq!(cache().matches("\"grey\":false").count(), 2);
+}
+
+#[test]
+fn keeping_bc4_restores_the_choice_to_keep_mips_and_resize() {
+    use texcore::dds::{dds_bytes, resolve_header, DdsDesc, Format, HeaderForm};
+    let mut g = Game::new();
+    g.resize();
+    g.s.optimise = true;
+    let format = Format::Bc3;
+    let mut bc2 = dds_bytes(
+        &DdsDesc {
+            width: 256,
+            height: 256,
+            format,
+            srgb: false,
+            header: resolve_header(format, false, HeaderForm::Auto),
+        },
+        &[vec![255; 256 * 256]],
+    )
+    .unwrap();
+    bc2[84..88].copy_from_slice(b"DXT2");
+    write(g.high().join(A), bc2);
+    write(g.low().join("meshes/a.nif"), mesh(&["", "", "", "", "", A]));
+    for path in [B, C] {
+        write(g.high().join(path), dds(4));
+    }
+    g.run();
+    assert_eq!(dimensions(g.out(A)), (128, 8));
+
+    g.s.optimise = false;
+    g.s.mips = false;
+    g.s.resize = false;
+    let mut w = g.start();
+    ask(&mut w, "optimised grey maps", 0);
+    ask(&mut w, "mipmaps", 0);
+    ask(&mut w, "smaller textures", 0);
+    assert!(done(&w).starts_with("0 textures changed"));
+    assert_eq!(dimensions(g.out(A)), (128, 8));
 }
 
 #[test]

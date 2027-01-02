@@ -50,11 +50,13 @@ BC4 keeps only red and takes half the space of BC7. MippRs checks three things f
 
 - Every use must read red alone. This can be a parallax height map (including landscape), an
   environment mask or a model-space specular map. Fuzz that can read green, complex material,
-  hair specular maps and unclear uses rule it out.
+  hair specular maps and unclear uses rule it out. If a texture set adds True PBR to a shape
+  or landscape, MippRs cannot rule out fuzz and leaves the height map out of BC4.
 - The texture must be flat 2D, without an sRGB tag, in BC7, BC3, BC2 or uncompressed RGB or RGBA
   with 8 bits per channel.
-- In the largest level, every pixel needs alpha of at least 250. The highest and lowest colour
-  values may differ by 8, or by up to 24 in at most one pixel per thousand.
+- In the largest level, the highest and lowest of red, green and blue may differ by up to 16,
+  or by up to 40 in at most one pixel per thousand. This check ignores alpha. MippRs has
+  already ruled out complex material, including black masks that store height in alpha.
 
 MippRs works out the sizes first. For the edit it decodes the needed levels once, keeps red,
 makes any requested mipmaps, drops levels for resize and encodes BC4 once at the chosen quality.
