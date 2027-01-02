@@ -1,14 +1,18 @@
 mod kit;
 use kit::*;
 use mipprs::rules::Skip;
+use mipprs::run::Worker;
 use mipprs::window::{Runner, Status};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::sync::{
+    atomic::{AtomicBool, AtomicUsize, Ordering},
+    mpsc, Arc, Mutex,
+};
+use std::time::{Duration, Instant};
 
 fn hashes(root: &Path, skip: &Path) -> BTreeMap<PathBuf, String> {
     let mut result = BTreeMap::new();
@@ -111,7 +115,7 @@ fn arrays_and_volumes_are_listed_and_replace_ordinary_results() {
     write(g.high().join(A), &array);
     write(g.low().join(B), volume);
     broken_junction(&g.high().join("meshes"), &g.dir.path().join("missing"));
-    let done = g.answer("meshes", 0);
+    let done = g.run();
     assert!(!g.out(A).exists() && !g.out(B).exists());
     assert!(!done.contains("a look"), "{done}");
     let report = g.report();
@@ -143,14 +147,14 @@ fn the_table_above() {
     kept();
     fs::rename(g.high(), g.dir.path().join("saved")).unwrap();
     write(g.low().join(A), dds(64));
-    g.answer("High", 0);
+    g.run();
     kept();
     fs::create_dir(g.high()).unwrap();
     g.run();
     kept();
     let link = g.high().join("textures");
     broken_junction(&link, &g.dir.path().join("missing"));
-    g.answer("textures", 0);
+    g.run();
     kept();
     fs::remove_dir(link).unwrap();
     fs::remove_file(g.low().join(A)).unwrap();
@@ -158,7 +162,7 @@ fn the_table_above() {
     g.run();
     assert!(!g.out(A).exists());
     write(g.low().join("meshes/b.nif"), b"bad mesh");
-    g.answer("b.nif", 0);
+    g.run();
     assert!(g.out(B).exists());
     fs::remove_file(g.low().join("meshes/b.nif")).unwrap();
     g.run();
@@ -172,29 +176,42 @@ fn the_table_above() {
     assert!(!g.out(C).exists());
 }
 
+fn after_scan(g: &Game, action: impl FnOnce() + Send + 'static) {
+    let action = Mutex::new(Some(action));
+    let mut w = Worker::trial(
+        g.host.clone(),
+        move |phase| {
+            if phase == "Reading texture headers" {
+                action.lock().unwrap().take().unwrap()();
+            }
+        },
+        Box::new(|_, _, _| None),
+    );
+    w.start(&g.s).unwrap();
+    done(&w);
+}
+
 #[test]
 fn an_unlistable_subfolder_is_not_empty() {
     let g = Game::new();
     g.run();
     let path = g.high().join("textures");
-    let acl = |op: &str, who: &str| {
+    let acl = |path: &Path, op: &str, who: &str| {
         Command::new("icacls")
-            .arg(&path)
+            .arg(path)
             .args([op, who])
             .output()
             .unwrap()
             .status
             .success()
     };
-    assert!(acl("/deny", "*S-1-1-0:(RD)"));
-    let blocked = fs::read_dir(&path).is_err();
-    let mut w = g.start();
-    let result = wait(&w);
-    assert!(acl("/remove:d", "*S-1-1-0"));
-    assert!(blocked);
-    assert!(matches!(result, Status::Ask { .. }), "{result:?}");
-    w.answer(0);
-    done(&w);
+    assert!(acl(&path, "/deny", "*S-1-1-0:(RD)"));
+    assert!(fs::read_dir(&path).is_err());
+    after_scan(&g, move || {
+        assert!(acl(&path, "/remove:d", "*S-1-1-0"));
+        assert!(fs::read_dir(&path).is_ok());
+    });
+    assert!(g.report().contains("Gaps"));
     assert!(g.out(A).exists());
 }
 fn lock(path: &Path) -> File {
@@ -207,11 +224,8 @@ fn a_locked_archive_stays_unknown_even_after_it_opens() {
     g.run();
     write(g.high().join(C), dds(4));
     let held = lock(&g.bsa());
-    let mut w = g.start();
-    assert!(matches!(wait(&w),Status::Ask{ref text,..} if text.contains("Art.bsa")));
-    drop(held);
-    w.answer(0);
-    done(&w);
+    after_scan(&g, move || drop(held));
+    assert!(g.report().contains("Art.bsa"));
     assert_eq!(dimensions(g.out(C)), (64, 7));
     write(g.high().join(C), dds(128));
     let _held = lock(&g.bsa());
@@ -224,23 +238,22 @@ fn a_locked_archive_stays_unknown_even_after_it_opens() {
 }
 
 #[test]
-fn new_gaps_are_asked_about_once() {
+fn gaps_are_reported_without_stopping_the_run() {
     let g = Game::new();
-    g.run();
-    let bad = g.low().join("meshes/x.nif");
-    write(&bad, b"bad");
-    write(g.high().join(A), dds(128));
-    assert!(g.answer("x.nif", 1).contains("Cancelled"));
+    write(g.low().join("meshes/x.nif"), b"bad");
+    let text = g.run();
+    assert!(
+        text.contains("1 file could not be read, see mippr-report.txt."),
+        "{text}"
+    );
     assert_eq!(dimensions(g.out(A)), (32, 6));
-    g.answer("x.nif", 0);
-    assert_eq!(dimensions(g.out(A)), (128, 8));
-    g.run();
     write(g.low().join("meshes/y.nif"), b"bad");
-    g.answer("y.nif", 0);
-    fs::remove_file(&bad).unwrap();
-    g.run();
-    write(&bad, b"bad");
-    g.answer("x.nif", 0);
+    let text = g.run();
+    assert!(
+        text.contains("2 files could not be read, see mippr-report.txt."),
+        "{text}"
+    );
+    assert!(g.report().contains("x.nif") && g.report().contains("y.nif"));
 }
 
 #[test]
@@ -477,7 +490,7 @@ fn a_lower_archive_does_not_exclude_a_missing_loose_mod() {
     g.run();
     assert_eq!(dimensions(g.out(C)), (32, 6));
     fs::rename(g.high(), g.dir.path().join("saved")).unwrap();
-    g.answer("High", 0);
+    g.run();
     assert_eq!(dimensions(g.out(C)), (32, 6));
     write(g.s.instance.join(LIST), "-High\n+Low");
     g.run();
@@ -527,7 +540,7 @@ fn the_report_names_each_reason() {
         write(g.low().join(format!("textures/free{i}.dds")), b"");
     }
     write(g.high().join("PBRTextureSets/bad.json"), b"{");
-    g.answer("bad.json", 0);
+    g.run();
     let text = g.report();
     for part in [
         A,
@@ -638,7 +651,7 @@ fn a_mod_name_case_change_does_not_hide_a_missing_mod() {
     g.run();
     fs::rename(g.high(), g.dir.path().join("saved")).unwrap();
     write(g.s.instance.join(LIST), "+HIGH\n+Low");
-    g.answer("HIGH", 0);
+    g.run();
     assert_eq!(dimensions(g.out(A)), (32, 6));
 }
 
@@ -649,7 +662,7 @@ fn bad_pbr_files_are_gaps_but_do_not_hide_deleted_textures() {
     let json = g.low().join("PBRNifPatcher/bad.JSON");
     write(&json, b"{");
     fs::remove_file(g.low().join(B)).unwrap();
-    g.answer("bad.JSON", 0);
+    g.run();
     assert!(g.report().contains("bad.JSON"));
     assert!(!g.out(B).exists());
 
@@ -660,7 +673,7 @@ fn bad_pbr_files_are_gaps_but_do_not_hide_deleted_textures() {
         &g.low().join("PBRNifPatcher/sub"),
         &g.dir.path().join("missing"),
     );
-    g.answer("sub", 0);
+    g.run();
     assert!(g.out(B).exists());
 }
 
@@ -668,7 +681,7 @@ fn bad_pbr_files_are_gaps_but_do_not_hide_deleted_textures() {
 fn a_broken_mesh_does_not_freeze_the_other_results_in_its_mod() {
     let mut g = Game::new();
     write(g.low().join("meshes/damaged.nif"), b"bad");
-    g.answer("damaged.nif", 0);
+    g.run();
     assert_eq!(dimensions(g.out(B)), (16, 5));
     g.resize();
     g.run();
@@ -697,7 +710,7 @@ fn a_gap_naming_the_old_mod_protects_a_result_from_a_lower_copy() {
     g.run();
     broken_junction(&g.high().join("meshes"), &g.dir.path().join("missing"));
     g.resize();
-    g.answer("meshes", 0);
+    g.run();
     assert_eq!(dimensions(g.out(A)), (16, 5));
     fs::remove_file(g.high().join(A)).unwrap();
     write(g.low().join(A), dds(4));
@@ -726,16 +739,21 @@ fn resize_and_compression_are_kept_independently() {
 }
 
 #[test]
-fn go_on_remembers_the_gap_even_when_preview_is_cancelled() {
+fn preview_and_done_combine_gaps_and_errors() {
     let mut g = Game::new();
     write(g.low().join("meshes/bad.nif"), b"bad");
+    write(g.high().join(A), b"bad");
     g.s.advanced.summary_first = true;
     let mut w = g.start();
-    ask(&mut w, "bad.nif", 0);
-    ask(&mut w, "Write them now?", 1);
-    assert!(done(&w).contains("Cancelled"));
-    g.s.advanced.summary_first = false;
-    g.run();
+    let Status::Ask { text, answers } = wait(&w) else {
+        panic!()
+    };
+    assert_eq!(answers, ["Write", "Cancel"]);
+    let message = "1 file could not be read and 1 needs a look, see mippr-report.txt.";
+    assert!(text.contains(message), "{text}");
+    assert_eq!(text.matches("mippr-report.txt").count(), 1);
+    w.answer(0);
+    assert!(done(&w).contains(message));
 }
 
 #[test]
@@ -767,7 +785,200 @@ fn when_the_only_mesh_is_unreadable_in_another_mod() {
     let g = Game::new();
     g.run();
     write(g.low().join("meshes/a.nif"), b"broken");
-    g.answer("a.nif", 0);
+    g.run();
     assert!(g.out(A).exists());
     assert!(g.report().contains("missed a use"));
+}
+
+#[test]
+fn a_cached_archive_changed_after_preview_is_not_written() {
+    let mut g = Game::new();
+    g.run();
+    g.resize();
+    g.s.advanced.summary_first = true;
+    let mut w = g.start();
+    assert!(matches!(wait(&w), Status::Ask { .. }));
+    archive(&g.bsa(), C, 128);
+    w.answer(0);
+    assert!(done(&w).contains("1 needs a look"));
+    assert!(g.report().contains("The texture changed during the run."));
+    assert_eq!(dimensions(g.out(C)), (64, 7));
+    assert_eq!(dimensions(g.out(A)), (16, 5));
+}
+
+fn wait_until(mut condition: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !condition() {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn prepared(w: &Worker) {
+    wait_until(|| !matches!(w.status(), Status::Preparing { .. }));
+    assert!(matches!(w.status(), Status::Idle), "{:?}", w.status());
+}
+
+#[test]
+fn preparation_writes_only_caches_and_start_checks_for_changes() {
+    let mut g = Game::new();
+    let parent = g.dir.path().join("not created");
+    g.s.output = parent.join("Result");
+    let mut w = Worker::new(g.host.clone());
+    w.prepare(&g.s);
+    prepared(&w);
+    assert!(!parent.exists() && !g.host.report.exists());
+    assert!(g.host.data.join("scan.db").exists());
+    assert!(fs::read_to_string(g.host.data.join("heads.json"))
+        .unwrap()
+        .contains(C));
+    write(g.high().join(A), dds(128));
+    w.start(&g.s).unwrap();
+    done(&w);
+    assert_eq!(dimensions(g.out(A)), (128, 8));
+}
+
+#[test]
+fn preparation_leaves_a_locked_run_or_pgpatcher_alone() {
+    for busy in [false, true] {
+        let mut g = Game::new();
+        let held = if busy {
+            engine::publish::FileLock::take(&g.host.data.join("run.lock"), Duration::ZERO).unwrap()
+        } else {
+            g.host.processes = || vec!["pgpatcher.exe".into()];
+            None
+        };
+        let mut w = Worker::new(g.host.clone());
+        w.prepare(&g.s);
+        prepared(&w);
+        assert!(!g.host.data.join("heads.json").exists());
+        assert!(!g.s.output.exists() && !g.host.report.exists());
+        assert!(!g.host.data.join("scan.db").exists());
+        if held.is_some() {
+            w.start(&g.s).unwrap();
+            assert!(matches!(wait(&w), Status::Failed(s) if s.contains("another window")));
+        }
+    }
+}
+
+#[test]
+fn a_preparation_error_is_silent_until_start() {
+    let g = Game::new();
+    fs::create_dir_all(g.host.data.join("heads.json")).unwrap();
+    let mut w = Worker::new(g.host.clone());
+    w.prepare(&g.s);
+    prepared(&w);
+    assert!(g.host.data.join("scan.db").exists());
+    assert!(!g.s.output.exists());
+    w.start(&g.s).unwrap();
+    assert!(
+        matches!(wait(&w), Status::Failed(s) if s.contains("Could not save the texture headers"))
+    );
+}
+
+fn paused_scan(g: &Game) -> (Worker, mpsc::Sender<()>, Arc<AtomicUsize>) {
+    let scans = Arc::new(AtomicUsize::new(0));
+    let count = scans.clone();
+    let (release, recv) = mpsc::channel();
+    let recv = Mutex::new(recv);
+    let mut w = Worker::trial(
+        g.host.clone(),
+        move |phase| {
+            if phase == "Looking at textures" && count.fetch_add(1, Ordering::SeqCst) == 0 {
+                let _ = recv.lock().unwrap().recv_timeout(Duration::from_secs(8));
+            }
+        },
+        Box::new(|_, _, _| None),
+    );
+    w.prepare(&g.s);
+    assert!(matches!(w.status(), Status::Preparing { .. }));
+    wait_until(|| scans.load(Ordering::SeqCst) == 1);
+    assert!(matches!(w.status(), Status::Preparing {phase,..} if phase == "Looking at textures"));
+    assert!(File::open(g.host.data.join("run.lock")).is_err());
+    (w, release, scans)
+}
+
+#[test]
+fn start_during_preparation_checks_output_then_uses_one_scan_and_current_settings() {
+    let mut g = Game::new();
+    let (mut w, release, scans) = paused_scan(&g);
+    assert!(!g.s.output.exists());
+    g.resize();
+    w.start(&g.s).unwrap();
+    wait_until(|| g.out("mippr-record.json").exists());
+    assert!(matches!(w.status(), Status::Running {phase,..} if phase == "Looking at textures"));
+    release.send(()).unwrap();
+    done(&w);
+    assert_eq!(scans.load(Ordering::SeqCst), 1);
+    assert_eq!(dimensions(g.out(A)), (16, 5));
+}
+
+#[test]
+fn cancelling_while_waiting_stops_the_preparation_too() {
+    let g = Game::new();
+    let (mut w, release, _) = paused_scan(&g);
+    w.start(&g.s).unwrap();
+    wait_until(|| g.out("mippr-record.json").exists());
+    w.cancel();
+    release.send(()).unwrap();
+    assert!(done(&w).contains("Cancelled"));
+    assert!(!g.host.data.join("heads.json").exists());
+    assert!(!g.out(A).exists());
+    File::open(g.host.data.join("run.lock")).unwrap();
+}
+
+#[test]
+fn changing_profiles_replaces_the_preparation_and_different_run_inputs_rescan() {
+    let mut g = Game::new();
+    let (mut w, release, scans) = paused_scan(&g);
+    g.s.profile = "Other".into();
+    for file in ["settings.ini", "plugins.txt"] {
+        write(
+            g.s.instance.join("profiles/Other").join(file),
+            fs::read(g.s.instance.join("profiles/Default").join(file)).unwrap(),
+        );
+    }
+    write(g.s.instance.join("profiles/Other/modlist.txt"), "+Low");
+    w.prepare(&g.s);
+    release.send(()).unwrap();
+    prepared(&w);
+    assert_eq!(scans.load(Ordering::SeqCst), 2);
+    let cache = fs::read_to_string(g.host.data.join("heads.json")).unwrap();
+    assert!(cache.contains(C) && !cache.contains(A), "{cache}");
+
+    let (mut w, release, scans) = paused_scan(&g);
+    g.s.advanced.include_bsa = false;
+    w.start(&g.s).unwrap();
+    release.send(()).unwrap();
+    done(&w);
+    assert_eq!(scans.load(Ordering::SeqCst), 2);
+    assert!(g.out(B).exists() && !g.out(C).exists());
+}
+
+#[test]
+fn closing_during_preparation_releases_the_lock_and_stops_before_headers() {
+    let g = Game::new();
+    let (w, release, _) = paused_scan(&g);
+    let unlock = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(40));
+        release.send(()).unwrap();
+    });
+    let start = Instant::now();
+    drop(w);
+    File::open(g.host.data.join("run.lock")).unwrap();
+    assert!(start.elapsed() < Duration::from_secs(1));
+    unlock.join().unwrap();
+    assert!(!g.host.data.join("heads.json").exists() && !g.s.output.exists());
+}
+
+#[test]
+fn a_bad_output_stops_a_run_that_joins_preparation() {
+    let g = Game::new();
+    write(g.out("mippr-record.json"), b"damaged");
+    let (mut w, release, _) = paused_scan(&g);
+    w.start(&g.s).unwrap();
+    release.send(()).unwrap();
+    assert!(matches!(wait(&w), Status::Failed(s) if s.contains("mippr-record.json")));
+    assert_eq!(fs::read(g.out("mippr-record.json")).unwrap(), b"damaged");
+    assert!(!g.out(A).exists());
 }

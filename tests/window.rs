@@ -28,6 +28,7 @@ const READY: &str = "Ready. Your original files are never changed.";
 
 #[derive(Default)]
 struct Calls {
+    prepared: Vec<Settings>,
     started: Vec<Settings>,
     start_error: Option<String>,
     cancelled: usize,
@@ -40,6 +41,9 @@ struct Calls {
 struct Fake(Rc<RefCell<Calls>>);
 
 impl Runner for Fake {
+    fn prepare(&mut self, s: &Settings) {
+        self.0.borrow_mut().prepared.push(s.clone());
+    }
     fn start(&mut self, s: &Settings) -> Result<(), String> {
         if let Some(error) = &self.0.borrow().start_error {
             return Err(error.clone());
@@ -1434,4 +1438,69 @@ fn main_pictures() {
         .unwrap()
         .save(dir.join("rules-skin.png"))
         .unwrap();
+}
+
+#[test]
+fn prepares_only_complete_lists_on_open_and_when_the_list_changes() {
+    let t = Trial::new();
+    let mut app = t.ready();
+    assert!(t.fake.0.borrow().prepared.is_empty());
+    app.save();
+    let app = t.app(ALL);
+    assert_eq!(
+        t.fake.0.borrow().prepared,
+        std::slice::from_ref(&app.config.settings)
+    );
+    let mut h = window(app);
+    click(&mut h, PBR);
+    assert_eq!(t.fake.0.borrow().prepared.len(), 1);
+    click(&mut h, "Profile");
+    click(&mut h, "Profile: Other");
+    assert_eq!(t.fake.0.borrow().prepared[1].profile, "Other");
+    h.state_mut().config.settings.output.clear();
+    h.run();
+    assert_eq!(t.fake.0.borrow().prepared.len(), 2);
+    h.state_mut().config.settings.output = t.dir.path().join("Result");
+    h.run();
+    h.state_mut().config.settings.advanced.include_bsa = false;
+    h.run();
+    assert_eq!(t.fake.0.borrow().prepared.len(), 4);
+    assert!(!t.fake.0.borrow().prepared[3].advanced.include_bsa);
+    h.state_mut().config.settings.profile = "Lost".into();
+    h.run();
+    assert_eq!(t.fake.0.borrow().prepared.len(), 4);
+    h.state_mut().choose_instance(t.dir.path().join("missing"));
+    h.run();
+    assert_eq!(t.fake.0.borrow().prepared.len(), 4);
+    h.state_mut().choose_instance(t.instance());
+    h.run();
+    assert_eq!(t.fake.0.borrow().prepared.len(), 5);
+    click(&mut h, "Start");
+    h.state_mut().config.settings.advanced.include_bsa = true;
+    h.run();
+    assert_eq!(t.fake.0.borrow().prepared.len(), 5);
+}
+
+#[test]
+fn preparing_leaves_controls_and_close_available() {
+    for close in [false, true] {
+        let t = Trial::new();
+        let app = t.ready();
+        t.fake.0.borrow_mut().status = Some(Status::Preparing {
+            phase: "Reading texture headers".into(),
+            done: 2,
+            total: 3,
+        });
+        let mut h = window(app);
+        h.get_by_label("Reading your mods in the background");
+        click(&mut h, "Resize textures");
+        assert!(h.state().config.settings.resize);
+        if close {
+            assert!(h.state_mut().close_requested());
+            assert_eq!(t.fake.0.borrow().cancelled, 1);
+        } else {
+            click(&mut h, "Start");
+            assert!(t.fake.0.borrow().started[0].resize);
+        }
+    }
 }

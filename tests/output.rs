@@ -71,16 +71,20 @@ fn put(out: &Output, bytes: &str) {
 #[test]
 fn a_second_run_finds_its_files_current() {
     let (_dir, inst, dir) = setup();
-    let mut out = Output::open(&dir, &inst).unwrap();
-    let gaps = BTreeSet::from(["missing".to_owned()]);
-    out.accept_gaps(gaps.clone());
+    let out = Output::open(&dir, &inst).unwrap();
     put(&out, "old");
     assert_eq!(out.put(PATH, b"old", entry("new")).unwrap(), Put::Same);
     out.save().unwrap();
     drop(out);
     assert_eq!(fs::metadata(dir.join(JOURNAL)).unwrap().len(), 0);
+    let record = dir.join(RECORD);
+    let mut old: serde_json::Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+    old["accepted_gaps"] = serde_json::json!(["missing"]);
+    fs::write(&record, old.to_string()).unwrap();
     let out = Output::open(&dir, &inst).unwrap();
-    assert_eq!(out.accepted_gaps(), &gaps);
+    assert!(!fs::read_to_string(record)
+        .unwrap()
+        .contains("accepted_gaps"));
     let mut e = entry("new");
     e.size = 3;
     e.sha256 = sha256_hex(b"old");

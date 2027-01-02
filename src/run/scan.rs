@@ -47,7 +47,10 @@ impl Scan {
         inst: &Instance,
         r: scan::Report,
         include_bsa: bool,
+        control: &Control,
     ) -> Result<(), ScanError> {
+        let check = || control.check().map_err(|_| ScanError::Cancelled);
+        check()?;
         let missing = match store.scan_outcome()? {
             ScanOutcome::Never | ScanOutcome::Unfinished => {
                 return Err(ScanError::Io(std::io::Error::other(
@@ -111,6 +114,7 @@ impl Scan {
             self.gap(format!("{} ({})", m.mesh, m.origin), m.problem);
         }
 
+        check()?;
         let mut textures = store.winning_textures()?;
         if !include_bsa {
             textures.retain(|t| {
@@ -134,6 +138,7 @@ impl Scan {
                 }
             }
         }
+        check()?;
         let patcher = pbr::patcher_files(inst)?;
         let sets = pbr::texture_set_files(inst)?;
         let objects = pbr::material_object_files(inst)?;
@@ -151,7 +156,9 @@ impl Scan {
                 }
             }
         }
+        check()?;
         let faces = self.faces(&loose, bsas, &textures);
+        check()?;
         let rows = Rows {
             textures: &textures,
             mesh_textures: &store.mesh_textures()?,
@@ -164,8 +171,10 @@ impl Scan {
             swapped: &swapped,
             face_tints: &faces,
         };
+        check()?;
         let mut collector = Collector::new(&rows);
         store.texture_uses(|u| collector.mesh_use(&u))?;
+        check()?;
         self.found = collector.finish();
         Ok(())
     }
@@ -271,6 +280,9 @@ pub(super) fn collect(
         ) {
             Ok(r) if !r.tainted => break r,
             Err(ScanError::PgpRunning) | Ok(_) => {
+                if control.finish_preparing() {
+                    return Err(ScanError::PgpRunning.to_string());
+                }
                 control.phase("Waiting for PGPatcher to finish", 0, 0);
                 control.wait(Duration::from_secs(2));
             }
@@ -284,7 +296,7 @@ pub(super) fn collect(
     };
     let mut scan = Scan::default();
     store
-        .snapshot(|db| scan.read(db, &inst, report, include_bsa))
+        .snapshot(|db| scan.read(db, &inst, report, include_bsa, control))
         .map_err(|e| e.to_string())?;
     Ok(scan)
 }

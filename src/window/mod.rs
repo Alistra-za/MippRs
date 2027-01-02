@@ -14,6 +14,11 @@ use crate::settings::Settings;
 #[derive(Clone, Debug)]
 pub enum Status {
     Idle,
+    Preparing {
+        phase: String,
+        done: usize,
+        total: usize,
+    },
     Running {
         phase: String,
         done: usize,
@@ -34,6 +39,7 @@ impl Status {
 }
 
 pub trait Runner {
+    fn prepare(&mut self, _s: &Settings) {}
     fn start(&mut self, s: &Settings) -> Result<(), String>;
     fn cancel(&mut self);
     fn answer(&mut self, index: usize);
@@ -57,7 +63,33 @@ impl Available {
 
 type Opener = dyn FnMut(&str) -> Result<(), String>;
 
+pub(crate) struct List {
+    instance: PathBuf,
+    profile: String,
+    output: PathBuf,
+    include_bsa: bool,
+}
+
+impl List {
+    pub(crate) fn new(s: &Settings) -> Self {
+        Self {
+            instance: s.instance.clone(),
+            profile: s.profile.clone(),
+            output: s.output.clone(),
+            include_bsa: s.advanced.include_bsa,
+        }
+    }
+
+    pub(crate) fn matches(&self, s: &Settings) -> bool {
+        self.instance == s.instance
+            && self.profile == s.profile
+            && self.output == s.output
+            && self.include_bsa == s.advanced.include_bsa
+    }
+}
+
 pub struct App {
+    list: Option<List>,
     pub config: Config,
     pub profiles: Vec<String>,
     pub message: Option<String>,
@@ -93,6 +125,7 @@ enum Question {
 impl App {
     pub fn new(config: Config, available: Available, runner: Box<dyn Runner>) -> App {
         let mut app = Self {
+            list: None,
             config,
             profiles: Vec::new(),
             message: None,
@@ -109,7 +142,31 @@ impl App {
             close_ready: false,
         };
         app.refresh_profiles();
+        app.prepare();
         app
+    }
+
+    fn prepare(&mut self) {
+        let s = &self.config.settings;
+        if self.close_ready || self.list.as_ref().is_some_and(|list| list.matches(s)) {
+            return;
+        }
+        if s.instance.as_os_str().is_empty()
+            || s.profile.trim().is_empty()
+            || s.output.as_os_str().to_string_lossy().trim().is_empty()
+            || self.mods_error().is_some()
+        {
+            if self.list.take().is_some()
+                && matches!(self.runner.status(), Status::Preparing { .. })
+            {
+                self.runner.cancel();
+            }
+            return;
+        }
+        if !self.runner.status().running() {
+            self.runner.prepare(s);
+            self.list = Some(List::new(s));
+        }
     }
 
     pub fn choose_instance(&mut self, path: PathBuf) {
@@ -210,6 +267,9 @@ impl App {
             } else {
                 self.save_for(AfterSave::Close);
             }
+        }
+        if self.close_ready && matches!(self.runner.status(), Status::Preparing { .. }) {
+            self.runner.cancel();
         }
         self.close_ready
     }

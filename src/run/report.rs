@@ -157,16 +157,36 @@ impl Report {
             .map_err(|e| format!("Could not write {}. {e}", file.display()))
     }
 
+    pub fn notice(&self) -> Option<String> {
+        let mut text = String::new();
+        if let Some(group) = self.groups.get("Gaps") {
+            let n = group.count;
+            let files = if n == 1 { "file" } else { "files" };
+            write!(text, "{n} {files} could not be read").unwrap();
+        }
+        let n = self.attention.len();
+        if n != 0 {
+            if !text.is_empty() {
+                text.push_str(" and ");
+            }
+            let verb = if n == 1 { "needs" } else { "need" };
+            write!(text, "{n} {verb} a look").unwrap();
+        }
+        if text.is_empty() {
+            return None;
+        }
+        text.push_str(", see mippr-report.txt.");
+        Some(text)
+    }
+
     pub fn done(&self, out: &Path) -> String {
         let mut text = format!(
             "{} changed, {}. ",
             textures(self.written()),
             size(self.after)
         );
-        match self.attention.len() {
-            0 => {}
-            1 => text.push_str("1 needs a look, see mippr-report.txt. "),
-            n => write!(text, "{n} need a look, see mippr-report.txt. ").unwrap(),
+        if let Some(notice) = self.notice() {
+            write!(text, "{notice} ").unwrap();
         }
         let name = out.file_name().unwrap_or_default().to_string_lossy();
         write!(text, "Enable {name} in Mod Organizer and put it last.").unwrap();

@@ -285,10 +285,11 @@ fn run(s: &Settings, work: &Path, limit: usize, log: &Arc<Mutex<Log>>) -> Result
     let mut start = None;
     loop {
         match worker.status() {
-            Status::Running { .. } => std::thread::sleep(Duration::from_millis(5)),
+            Status::Preparing { .. } | Status::Running { .. } => {
+                std::thread::sleep(Duration::from_millis(5))
+            }
             Status::Ask { text, answers } => {
                 let answer = match answers[0].as_str() {
-                    "Go on" => 0,
                     "Keep" => 1,
                     "Write" if limit == 0 => 1,
                     "Write" => {
@@ -446,7 +447,7 @@ mod tests {
         assert!(!output.join("textures").try_exists().unwrap());
         let preview = log();
         for part in [
-            "These could not be read",
+            "1 file could not be read, see mippr-report.txt.",
             "bad.nif",
             "Colour 2",
             "Normal 1",

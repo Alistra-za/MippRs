@@ -39,16 +39,20 @@ MippRs pins a Tessalith commit, as now. Changes in Tessalith are made by its own
 `rules` and `facts` are libraries with tests and no window.
 
 ## A run
+When the window opens with a valid MO2 folder, profile and output folder, MippRs starts reading the mods and texture headers in the background. Changing any of these settings or `include_bsa` replaces that read. The window stays usable and closing it stops the read without asking. Only the scan and header caches are updated. A busy run lock, PGPatcher or a read error ends preparation quietly.
+
+Start checks the output folder and record. If the same list is still being read, the run keeps the lock and uses that read with the settings at Start. Cancel stops it. If the read has finished, Start scans again to pick up changes.
+
 1. **Scan.** `modscan` reads the MO2 profile into MippRs' own database, `%LOCALAPPDATA%\MippRs\scan.db`. It is never Tessalith's file, because another schema version forces a rescan. Unchanged meshes are reused. The output mod is left out of the scan, so a second run always starts from the originals. Meshes count as the game loads them: PGPatcher's output, not its source meshes.
-2. **Facts.** Every winning `.dds` gets a type, a kind and its alpha use.
+2. **Facts.** Every winning `.dds` gets a type, a kind and its alpha use. MippRs checks cached headers in parallel, using one size and date per archive. Only uncached archive entries and grass probes need the four-file groups and 1 GiB limit during this step. Writing checks the source size and date again.
 3. **Plan.** `rules` decides per texture. Nothing to do means no file.
 4. **Space check.** The run stops before writing if the output drive lacks the planned bytes plus 2 GB. (Call)
-5. **Write.** Straight away. With `summary_first = true` a list of the planned changes is shown first and single textures can be unticked.
-6. **Report.** Files changed, size before and after, and per reason what was skipped.
+5. **Write.** Straight away. With `summary_first = true` the report shows the plan first and the window offers Write and Cancel.
+6. **Report.** Files changed, size before and after, and per reason what was skipped. If some files could not be read, the run goes on without asking and lists them in the report. The summary question and final message give the count in the same sentence as any results that need a look, with one reference to `mippr-report.txt`.
 
 Start becomes Cancel while it runs, with phase, count and a bar. Cancel finishes the files in work, keeps what is written and says so. The next run goes on from there.
 
-MO2 or the game running is fine. Started from inside MO2, where the mods appear merged into the game folder, the app says to start it on its own and does nothing. (Call) If PGPatcher is running the app waits and says so, because its output is half written. (Call)
+MO2 or the game running is fine. Started from inside MO2, where the mods appear merged into the game folder, the app says to start it on its own and does nothing. (Call) If PGPatcher is running when Start is pressed the app waits and says so, because its output is half written. (Call)
 
 ## What a texture is
 Types come from the winning meshes first, then winning plugin texture sets and other plugin records, then PBR JSON files (PGPatcher's `PBRNifPatcher` and Community Shaders' `PBRTextureSets` and `PBRMaterialObjects`). The file name only settles the type of a texture that something names without saying its slot.

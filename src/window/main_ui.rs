@@ -9,7 +9,7 @@ impl App {
     pub fn main_ui(&mut self, ui: &mut Ui) {
         let status = self.runner.status();
         let running = status.running();
-        if running {
+        if running || matches!(status, Status::Preparing { .. }) {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(100));
         }
@@ -68,6 +68,9 @@ impl App {
             });
         });
         self.ask(ui.ctx(), &status);
+        if !running {
+            self.prepare();
+        }
     }
 
     fn settings_buttons(&mut self, ui: &mut Ui) {
@@ -104,6 +107,13 @@ impl App {
             return;
         }
         match status {
+            Status::Preparing { .. } => {
+                ui.label(
+                    RichText::new("Reading your mods in the background")
+                        .small()
+                        .weak(),
+                );
+            }
             Status::Idle => {
                 ui.weak("Ready. Your original files are never changed.");
             }

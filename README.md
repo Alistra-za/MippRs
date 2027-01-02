@@ -8,14 +8,20 @@ It writes changed textures to one output mod and leaves the originals alone.
 1. Run PGPatcher and your other texture tools first. Enable their output in MO2.
 2. Start `mipprs.exe` on its own, outside MO2. Choose the folder with
    `ModOrganizer.ini` and pick a profile. Use a separate output folder for each profile.
-3. Choose a preset and press **Start**. **Cancel** finishes the textures already in work.
+   MippRs starts reading in the background once the folders and profile are set.
+3. Choose a preset and press **Start**. You can press it while MippRs is still reading.
+   **Cancel** finishes the textures already in work.
    Press **Start** again to continue. **Open report** shows what changed and what was skipped.
 4. Enable the output mod (normally `MippRs_Output`) and put it last in MO2's left pane.
+
+If MippRs cannot read some files, it keeps going and lists them in the report.
+It keeps earlier results when it cannot tell whether their sources are gone.
+The summary and the final message say how many files could not be read.
 
 To go back, disable or delete the output mod.
 
 MippRs saves `mippr.toml` and `mippr-report.txt` beside the program.
-Set `summary_first = true` in `mippr.toml` to see the plan before writing.
+Set `summary_first = true` in `mippr.toml` to see the plan and choose **Write** or **Cancel**.
 You cannot yet untick individual textures in the summary. Use a single-texture rule instead.
 MippRs cannot yet make new mipmaps for cubemaps or complex grass.
 

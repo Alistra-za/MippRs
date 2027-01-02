@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, Metadata};
 use std::io::{self, BufRead, BufReader, BufWriter, Seek, Write};
 use std::os::windows::fs::OpenOptionsExt;
@@ -62,7 +62,6 @@ struct Record {
     version: u32,
     instance: PathBuf,
     profile: String,
-    accepted_gaps: BTreeSet<String>,
     files: RwLock<Files>,
 }
 
@@ -169,7 +168,6 @@ fn load(dir: &Path, inst: &Instance) -> Result<(PathBuf, Record), String> {
             version: 1,
             instance,
             profile: inst.profile.clone(),
-            accepted_gaps: BTreeSet::new(),
             files: RwLock::default(),
         }
     };
@@ -449,14 +447,6 @@ impl Output {
 
     pub fn interrupted(&self) -> &[(PathBuf, &'static str)] {
         &self.interrupted
-    }
-
-    pub fn accepted_gaps(&self) -> &BTreeSet<String> {
-        &self.record.accepted_gaps
-    }
-
-    pub fn accept_gaps(&mut self, gaps: BTreeSet<String>) {
-        self.record.accepted_gaps = gaps;
     }
 
     pub fn entries(&self) -> Vec<(String, Entry)> {

@@ -7,7 +7,10 @@ use std::fs;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::panic::catch_unwind;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex, RwLock,
+};
 use texcore::dds::{
     read_dds_header, write_atomic, DdsError, DdsFile, DdsPixelFormat, DDS_HEADER_MAX,
 };
@@ -40,7 +43,7 @@ pub struct Head {
     pub grass: bool,
 }
 
-fn source_path<'a>(place: &'a Place, path: &str) -> Cow<'a, Path> {
+pub(crate) fn source_path<'a>(place: &'a Place, path: &str) -> Cow<'a, Path> {
     if place.in_archive {
         Cow::Borrowed(&place.root)
     } else {
@@ -235,7 +238,7 @@ struct Cached {
     stamp: Stamp,
     head: Head,
     #[serde(skip)]
-    used: bool,
+    used: AtomicBool,
 }
 
 type ByPath = HashMap<String, Cached>;
@@ -248,22 +251,18 @@ struct Cache {
 }
 
 impl Cache {
-    fn paths(&mut self, root: &Path, probe: Probe) -> &mut ByPath {
-        if !self.roots.contains_key(root) {
-            self.roots.insert(root.to_owned(), Default::default());
-        }
-        let [none, complex, grass] = self.roots.get_mut(root).unwrap();
+    fn probe_index(probe: Probe) -> usize {
         match probe {
-            Probe::None => none,
-            Probe::Complex => complex,
-            Probe::Grass => grass,
+            Probe::None => 0,
+            Probe::Complex => 1,
+            Probe::Grass => 2,
         }
     }
 }
 
 pub struct Heads {
     file: PathBuf,
-    cache: Mutex<Cache>,
+    cache: RwLock<Cache>,
 }
 
 impl Heads {
@@ -278,7 +277,7 @@ impl Heads {
             });
         Heads {
             file: file.to_owned(),
-            cache: Mutex::new(cache),
+            cache: RwLock::new(cache),
         }
     }
 
@@ -291,10 +290,27 @@ impl Heads {
     ) -> Result<Head, String> {
         let file = source_path(place, path);
         let stamp = stamp(&file)?;
-        self.get_at(files, place, path, probe, &file, stamp)
+        if let Some(head) = self.lookup(place, path, probe, stamp) {
+            return Ok(head);
+        }
+        self.read_at(files, place, path, probe, &file, stamp)
     }
 
-    pub(crate) fn get_at(
+    pub(crate) fn lookup(
+        &self,
+        place: &Place,
+        path: &str,
+        probe: Probe,
+        stamp: Stamp,
+    ) -> Option<Head> {
+        let cache = self.cache.read().unwrap();
+        let paths = &cache.roots.get(&place.root)?[Cache::probe_index(probe)];
+        let hit = paths.get(path).filter(|entry| entry.stamp == stamp)?;
+        hit.used.store(true, Ordering::Relaxed);
+        Some(hit.head.clone())
+    }
+
+    pub(crate) fn read_at(
         &self,
         files: &Files,
         place: &Place,
@@ -303,17 +319,6 @@ impl Heads {
         file: &Path,
         stamp: Stamp,
     ) -> Result<Head, String> {
-        if let Some(hit) = self
-            .cache
-            .lock()
-            .unwrap()
-            .paths(&place.root, probe)
-            .get_mut(path)
-            .filter(|entry| entry.stamp == stamp)
-        {
-            hit.used = true;
-            return Ok(hit.head.clone());
-        }
         let head = if place.in_archive {
             head(&files.bytes(file, true, path, stamp)?, probe)?
         } else {
@@ -323,12 +328,15 @@ impl Heads {
             file.read_exact(prefix).map_err(|e| e.to_string())?;
             inspect(prefix, stamp.size, probe, Some(file))?
         };
-        let mut cache = self.cache.lock().unwrap();
-        let paths = cache.paths(&place.root, probe);
+        let mut cache = self.cache.write().unwrap();
+        if !cache.roots.contains_key(&place.root) {
+            cache.roots.insert(place.root.clone(), Default::default());
+        }
+        let paths = &mut cache.roots.get_mut(&place.root).unwrap()[Cache::probe_index(probe)];
         let entry = Cached {
             stamp,
             head: head.clone(),
-            used: true,
+            used: AtomicBool::new(true),
         };
         if let Some(old) = paths.get_mut(path) {
             *old = entry;
@@ -339,10 +347,10 @@ impl Heads {
     }
 
     pub fn save(&self) -> io::Result<()> {
-        let mut cache = self.cache.lock().unwrap();
+        let mut cache = self.cache.write().unwrap();
         cache.roots.retain(|_, probes| {
             for paths in probes.iter_mut() {
-                paths.retain(|_, entry| entry.used);
+                paths.retain(|_, entry| entry.used.load(Ordering::Relaxed));
             }
             probes.iter().any(|paths| !paths.is_empty())
         });

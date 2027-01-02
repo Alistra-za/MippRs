@@ -16,7 +16,7 @@ use crate::{
 use engine::policy::SourceStamp;
 use rayon::prelude::*;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::path::{Path, PathBuf};
 
 pub(super) struct Write {
     pub path: String,
@@ -36,7 +36,7 @@ pub(super) struct Plan {
     pub bytes: u64,
 }
 
-struct Header {
+pub(super) struct Header {
     stamp: Stamp,
     bytes: u64,
     head: Result<Head, String>,
@@ -45,149 +45,163 @@ fn excluded(f: &Fact, s: &Settings) -> bool {
     f.pbr && !s.pbr || !s.complex && f.types.contains(&Type::Complex)
 }
 
-fn read_headers(
+fn archive_stamps(
+    found: &[Found],
+    mut stat: impl FnMut(&Path) -> Option<SourceStamp>,
+) -> HashMap<&Path, Option<SourceStamp>> {
+    let mut stamps = HashMap::new();
+    for t in found.iter().filter(|t| t.place.in_archive && t.fact.named) {
+        stamps
+            .entry(t.place.root.as_path())
+            .or_insert_with(|| stat(&t.place.root));
+    }
+    stamps
+}
+
+pub(super) fn read_headers(
     host: &Host,
     c: &Control,
     s: &Settings,
     files: &Files,
-    scan: &mut Scan,
-    report: &mut Report,
+    scan: &Scan,
 ) -> Result<Vec<Option<Header>>, String> {
+    let found = &scan.found;
+    let total = found.len();
+    let progress = |done| c.phase("Reading texture headers", done, total);
+    progress(0);
     let cache = Heads::open(&host.data.join("heads.json"));
-    let count = scan.found.len();
-    let mut headers: Vec<_> = (0..count).map(|_| None).collect();
-    let mut cheap = Vec::new();
-    let mut whole = Vec::new();
-    c.phase("Reading texture headers", 0, count);
-    let mut file = std::path::PathBuf::new();
-    for (i, t) in scan.found.iter().enumerate() {
-        c.check()?;
-        if !t.fact.named || excluded(&t.fact, s) {
-            continue;
-        }
-        if !t.place.in_archive && t.probe != Probe::Grass {
-            cheap.push((i, 0));
-            continue;
-        }
-        let path = &t.fact.path;
-        let bytes = if t.place.in_archive {
-            let Some(&bytes) = scan.archived.get(path) else {
-                report.error(path, "Could not read the texture size in the archive.");
-                continue;
-            };
-            bytes
+    let stamps = archive_stamps(found, |path| {
+        if c.stopped() {
+            None
         } else {
-            file.clear();
-            file.push(&t.place.root);
-            file.push(path);
-            let Some(stamp) = SourceStamp::of(&file) else {
-                report.error(path, "Could not read the file size or date.");
-                continue;
-            };
-            stamp.size
-        };
-        // Even BC1 takes at least half a byte per pixel. A grass probe adds 20 per pixel.
-        let cost = if t.probe == Probe::Grass {
-            bytes.saturating_mul(41)
-        } else {
-            bytes
-        };
-        whole.push((i, cost));
-    }
-    let total = cheap.len() + whole.len();
-    let done = AtomicUsize::new(0);
-    let mut pending = whole.as_slice();
-    let mut results = Vec::new();
-    let batches = std::iter::from_fn(|| {
-        if pending.is_empty() {
-            return None;
+            SourceStamp::of(path)
         }
-        let (group, rest) = pending.split_at(batch(pending, |t| t.1));
-        pending = rest;
-        Some(group)
     });
-    for group in cheap.chunks(512).chain(batches) {
+    c.check()?;
+    let mut headers: Vec<_> = (0..total).map(|_| None).collect();
+    let mut whole = Vec::new();
+    let mut results = Vec::new();
+    let mut done = 0;
+    for chunk in found.chunks(2048) {
         c.check()?;
-        c.phase(
-            "Reading texture headers",
-            done.load(Ordering::Relaxed),
-            total,
-        );
-        group
+        chunk
             .par_iter()
-            .map_init(std::path::PathBuf::new, |file, &(i, _)| {
-                if c.stopped() {
+            .with_min_len(16)
+            .map_init(PathBuf::new, |file, t| {
+                if c.stopped() || !t.fact.named || excluded(&t.fact, s) {
                     return None;
                 }
-                let t = &scan.found[i];
-                let path = if t.place.in_archive {
-                    &t.place.root
+                let path = &t.fact.path;
+                let (source, bytes) = if t.place.in_archive {
+                    (stamps[t.place.root.as_path()]?, *scan.archived.get(path)?)
                 } else {
                     file.clear();
                     file.push(&t.place.root);
-                    file.push(&t.fact.path);
-                    file
+                    file.push(path);
+                    let stamp = SourceStamp::of(file)?;
+                    (stamp, stamp.size)
                 };
-                let result = SourceStamp::of(path).map(|stamp| {
-                    let stamp = Stamp {
-                        size: stamp.size,
-                        mtime: stamp.mtime_ns,
-                    };
-                    let head = guarded(
-                        || cache.get_at(files, &t.place, &t.fact.path, t.probe, path, stamp),
+                let stamp = Stamp {
+                    size: source.size,
+                    mtime: source.mtime_ns,
+                };
+                let head = match cache.lookup(&t.place, path, t.probe, stamp) {
+                    Some(hit) => Some(Ok(hit)),
+                    None if t.place.in_archive || t.probe == Probe::Grass => None,
+                    None => Some(guarded(
+                        || cache.read_at(files, &t.place, path, t.probe, file, stamp),
                         "Could not read this texture.",
-                    );
-                    (stamp, head)
-                });
-                let n = done.fetch_add(1, Ordering::Relaxed) + 1;
-                if n.is_multiple_of(16) {
-                    c.phase("Reading texture headers", n, total);
-                }
-                result
+                    )),
+                };
+                Some((stamp, bytes, head))
             })
             .collect_into_vec(&mut results);
         c.check()?;
-        for (&(i, _), result) in group.iter().zip(results.drain(..)) {
-            let t = &mut scan.found[i];
-            let Some((stamp, result)) = result else {
-                report.error(&t.fact.path, "Could not read the file size or date.");
-                continue;
-            };
-            let bytes = if t.place.in_archive {
-                scan.archived[&t.fact.path]
-            } else {
-                stamp.size
-            };
-            let f = &mut t.fact;
-            if let Ok(head) = &result {
-                if head.complex {
-                    f.types.remove(&Type::Shine);
-                    f.types.insert(Type::Complex);
-                    if f.primary == Some(Type::Shine) {
-                        f.primary = Some(Type::Complex);
-                    }
-                }
-                if !excluded(f, s) {
-                    f.levels = head.levels.clone();
-                    f.cube = head.cube;
-                    f.block = head.block;
-                    f.compressible = head.compressible;
-                    f.mips_possible = head.mips_possible;
-                    f.complex_grass = head.grass;
+        for result in results.drain(..) {
+            if let Some((stamp, bytes, head)) = result {
+                if let Some(head) = head {
+                    headers[done] = Some(Header { stamp, bytes, head });
+                } else {
+                    whole.push((done, stamp, bytes));
                 }
             }
-            headers[i] = Some(Header {
-                stamp,
-                bytes,
-                head: result,
-            });
+            done += 1;
         }
+        progress(done - whole.len());
     }
-    c.phase("Reading texture headers", total, total);
+    let mut pending = whole.as_slice();
+    let mut reads = Vec::new();
+    while !pending.is_empty() {
+        c.check()?;
+        let n = batch(pending, |&(i, _, bytes)| {
+            // Even BC1 takes at least half a byte per pixel. A grass probe adds 20 per pixel.
+            if found[i].probe == Probe::Grass {
+                bytes.saturating_mul(41)
+            } else {
+                bytes
+            }
+        });
+        let (group, rest) = pending.split_at(n);
+        group
+            .par_iter()
+            .map(|&(i, stamp, bytes)| {
+                let t = &found[i];
+                let path = &t.fact.path;
+                let file = crate::files::source_path(&t.place, path);
+                let head = guarded(
+                    || cache.read_at(files, &t.place, path, t.probe, &file, stamp),
+                    "Could not read this texture.",
+                );
+                Header { stamp, bytes, head }
+            })
+            .collect_into_vec(&mut reads);
+        for (&(i, _, _), header) in group.iter().zip(reads.drain(..)) {
+            headers[i] = Some(header);
+        }
+        pending = rest;
+        progress(total - pending.len());
+    }
+    c.check()?;
     cache
         .save()
         .map_err(|e| format!("Could not save the texture headers. {e}"))?;
     Ok(headers)
+}
+
+fn fill_facts(scan: &mut Scan, headers: &mut [Option<Header>], s: &Settings, report: &mut Report) {
+    for (t, header) in scan.found.iter_mut().zip(headers) {
+        let f = &mut t.fact;
+        if !f.named || excluded(f, s) {
+            *header = None;
+            continue;
+        }
+        let Some(h) = header else {
+            let reason = if t.place.in_archive && !scan.archived.contains_key(&f.path) {
+                "Could not read the texture size in the archive."
+            } else {
+                "Could not read the file size or date."
+            };
+            report.error(&f.path, reason);
+            continue;
+        };
+        if let Ok(head) = &h.head {
+            if head.complex {
+                f.types.remove(&Type::Shine);
+                f.types.insert(Type::Complex);
+                if f.primary == Some(Type::Shine) {
+                    f.primary = Some(Type::Complex);
+                }
+            }
+            if !excluded(f, s) {
+                f.levels = head.levels.clone();
+                f.cube = head.cube;
+                f.block = head.block;
+                f.compressible = head.compressible;
+                f.mips_possible = head.mips_possible;
+                f.complex_grass = head.grass;
+            }
+        }
+    }
 }
 
 fn parts(s: &mut Settings, c: &Control, entries: &[(String, Entry)]) -> Result<(), String> {
@@ -314,15 +328,14 @@ fn old(sources: &mut Sources, e: &Entry, path: &str, excluded: bool) -> Source {
 }
 
 pub(super) fn build(
-    host: &Host,
     c: &Control,
     s: &mut Settings,
-    files: &Files,
+    mut headers: Vec<Option<Header>>,
     out: &Output,
     mut scan: Scan,
     report: &mut Report,
 ) -> Result<Plan, String> {
-    let headers = read_headers(host, c, s, files, &mut scan, report)?;
+    fill_facts(&mut scan, &mut headers, s, report);
     let entries = out.entries();
     parts(s, c, &entries)?;
     c.phase("Planning edits", 0, 0);
@@ -478,4 +491,32 @@ pub(super) fn build(
         }
     }
     Ok(plan)
+}
+
+#[test]
+fn archive_stamps_include_failed_lookups_once_per_archive() {
+    let found: Vec<_> = ["one.bsa", "two.bsa", "one.bsa", "two.bsa", "loose"]
+        .into_iter()
+        .map(|root| Found {
+            place: Place {
+                root: root.into(),
+                in_archive: root != "loose",
+            },
+            fact: Fact::unread(),
+            make: None,
+            probe: Probe::None,
+            normal: None,
+        })
+        .collect();
+    let mut calls = 0;
+    let stamps = archive_stamps(&found, |file| {
+        calls += 1;
+        file.ends_with("one.bsa").then_some(SourceStamp {
+            size: 123,
+            mtime_ns: 42,
+        })
+    });
+    assert_eq!(calls, 2);
+    assert_eq!(stamps[Path::new("one.bsa")].unwrap().size, 123);
+    assert!(stamps[Path::new("two.bsa")].is_none());
 }

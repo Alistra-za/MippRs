@@ -7,7 +7,7 @@ use crate::{
     files::Files,
     output::{self, Gone, Output, Put},
     settings::Settings,
-    window::{Runner, Status},
+    window::{List, Runner, Status},
     work,
 };
 use engine::publish::FileLock;
@@ -56,9 +56,16 @@ struct Trial {
     inspect: Box<Inspect>,
 }
 
+struct State {
+    status: Status,
+    answer: Option<usize>,
+    preparing: Option<List>,
+    start: Option<Settings>,
+}
+
 struct Control {
     trial: Option<Arc<Trial>>,
-    state: Mutex<(Status, Option<usize>)>,
+    state: Mutex<State>,
     wake: Condvar,
     cancelled: AtomicBool,
 }
@@ -67,32 +74,58 @@ impl Control {
     fn new(trial: Option<Arc<Trial>>) -> Self {
         Self {
             trial,
-            state: Mutex::new((Status::Idle, None)),
+            state: Mutex::new(State {
+                status: Status::Idle,
+                answer: None,
+                preparing: None,
+                start: None,
+            }),
             wake: Condvar::new(),
             cancelled: AtomicBool::new(false),
         }
     }
+    fn finish_preparing(&self) -> bool {
+        let mut state = self.state.lock().unwrap();
+        let finished = state.preparing.take().is_some();
+        self.wake.notify_all();
+        finished
+    }
+
     fn phase(&self, phase: &str, done: usize, total: usize) {
         let mut state = self.state.lock().unwrap();
-        match &mut state.0 {
-            Status::Running {
+        match &mut state.status {
+            Status::Preparing {
+                phase: p,
+                done: d,
+                total: t,
+            }
+            | Status::Running {
                 phase: p,
                 done: d,
                 total: t,
             } if p == phase => {
                 *d = done;
                 *t = total;
+                return;
             }
-            status => {
-                if let Some(trial) = &self.trial {
-                    (trial.phase)(phase);
-                }
-                *status = Status::Running {
-                    phase: phase.into(),
-                    done,
-                    total,
-                }
+            _ => {}
+        }
+        state.status = if state.preparing.is_some() {
+            Status::Preparing {
+                phase: phase.into(),
+                done,
+                total,
             }
+        } else {
+            Status::Running {
+                phase: phase.into(),
+                done,
+                total,
+            }
+        };
+        drop(state);
+        if let Some(trial) = &self.trial {
+            (trial.phase)(phase);
         }
     }
     fn stopped(&self) -> bool {
@@ -114,16 +147,16 @@ impl Control {
     }
     fn ask(&self, text: String, answers: &[&str]) -> Result<usize, String> {
         let mut state = self.state.lock().unwrap();
-        state.0 = Status::Ask {
+        state.status = Status::Ask {
             text,
             answers: answers.iter().map(|s| s.to_string()).collect(),
         };
         state = self
             .wake
-            .wait_while(state, |s| s.1.is_none() && !self.stopped())
+            .wait_while(state, |s| s.answer.is_none() && !self.stopped())
             .unwrap();
         self.check()?;
-        let answer = state.1.take().unwrap();
+        let answer = state.answer.take().unwrap();
         if answer == answers.len() - 1 {
             self.cancelled.store(true, Ordering::Relaxed);
             return Err("Cancelled.".into());
@@ -173,61 +206,107 @@ impl Drop for Worker {
         self.join();
     }
 }
-impl Runner for Worker {
-    fn start(&mut self, s: &Settings) -> Result<(), String> {
-        if matches!(self.status(), Status::Running { .. } | Status::Ask { .. }) {
-            return Err("MippRs is already working.".into());
-        }
-        self.join();
+impl Worker {
+    fn launch(&mut self, s: &Settings, prepare: bool) -> Result<(), String> {
+        self.cancel();
         let control = Arc::new(Control::new(self.control.trial.clone()));
+        if prepare {
+            control.state.lock().unwrap().preparing = Some(List::new(s));
+        }
         control.phase("Reading your mods", 0, 0);
-        let host = self.host.clone();
         let mut settings = s.clone();
         let run = control.clone();
+        // Join a cancelled read off the UI thread before taking its lock.
+        let mut previous = std::mem::replace(
+            self,
+            Worker {
+                host: self.host.clone(),
+                control,
+                thread: None,
+            },
+        );
         let thread = std::thread::Builder::new()
             .spawn(move || {
+                previous.join();
                 let result = guarded(
-                    || execute(&host, &run, &mut settings),
+                    || execute(&previous.host, &run, &mut settings, prepare),
                     "The run stopped unexpectedly. Please press Start again.",
                 );
-                let status = match result {
+                let mut state = run.state.lock().unwrap();
+                state.status = match result {
+                    _ if matches!(state.status, Status::Preparing { .. }) => Status::Idle,
                     Ok(text) => Status::Done(text),
                     Err(text) if text == "Cancelled." => Status::Done(text),
                     Err(text) => Status::Failed(text),
                 };
-                run.state.lock().unwrap().0 = status;
             })
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| {
+                self.control.state.lock().unwrap().status = Status::Idle;
+                e.to_string()
+            })?;
         self.thread = Some(thread);
-        self.control = control;
         Ok(())
+    }
+}
+
+impl Runner for Worker {
+    fn prepare(&mut self, s: &Settings) {
+        if !matches!(self.status(), Status::Running { .. } | Status::Ask { .. }) {
+            let _ = self.launch(s, true);
+        }
+    }
+
+    fn start(&mut self, s: &Settings) -> Result<(), String> {
+        let mut state = self.control.state.lock().unwrap();
+        match &state.status {
+            Status::Running { .. } | Status::Ask { .. } => {
+                return Err("MippRs is already working.".into())
+            }
+            Status::Preparing { phase, done, total }
+                if !self.control.stopped()
+                    && state.preparing.as_ref().is_some_and(|list| list.matches(s)) =>
+            {
+                state.status = Status::Running {
+                    phase: phase.clone(),
+                    done: *done,
+                    total: *total,
+                };
+                state.start = Some(s.clone());
+                state.preparing = None;
+                self.control.wake.notify_all();
+                return Ok(());
+            }
+            _ => {}
+        }
+        drop(state);
+        self.launch(s, false)
     }
     fn cancel(&mut self) {
         let mut state = self.control.state.lock().unwrap();
         self.control.cancelled.store(true, Ordering::Relaxed);
-        if matches!(state.0, Status::Ask { .. }) {
-            state.0 = Status::Running {
+        if matches!(state.status, Status::Ask { .. }) {
+            state.status = Status::Running {
                 phase: "Cancelling".into(),
                 done: 0,
                 total: 0,
             };
         }
-        self.control.wake.notify_one();
+        self.control.wake.notify_all();
     }
     fn answer(&mut self, index: usize) {
         let mut state = self.control.state.lock().unwrap();
-        if matches!(&state.0, Status::Ask { answers, .. } if index < answers.len()) {
-            state.1 = Some(index);
-            state.0 = Status::Running {
+        if matches!(&state.status, Status::Ask { answers, .. } if index < answers.len()) {
+            state.answer = Some(index);
+            state.status = Status::Running {
                 phase: "Looking at textures".into(),
                 done: 0,
                 total: 0,
             };
-            self.control.wake.notify_one();
+            self.control.wake.notify_all();
         }
     }
     fn status(&self) -> Status {
-        self.control.state.lock().unwrap().0.clone()
+        self.control.state.lock().unwrap().status.clone()
     }
 }
 
@@ -235,30 +314,95 @@ fn guarded<T>(f: impl FnOnce() -> Result<T, String>, message: &str) -> Result<T,
     catch_unwind(AssertUnwindSafe(f)).map_err(|_| message.to_owned())?
 }
 
-fn execute(host: &Host, c: &Control, s: &mut Settings) -> Result<String, String> {
-    let _lock = FileLock::take(&host.data.join("run.lock"), Duration::ZERO)
-        .map_err(|e| e.to_string())?
-        .ok_or("MippRs is already working in another window.")?;
-    let mut inst = Instance::load(&s.instance, Some(&s.profile)).map_err(|e| e.to_string())?;
-    output::check_folder(&s.output, &inst)?;
-    let mut out = Output::open(&s.output, &inst)?;
-    inst.leave_out = Some(s.output.clone());
-    let threads = match s.advanced.threads {
+fn open_output(s: &Settings, inst: &Instance) -> Result<Output, String> {
+    output::check_folder(&s.output, inst)?;
+    Output::open(&s.output, inst)
+}
+
+fn in_pool<T: Send>(
+    threads: usize,
+    f: impl FnOnce() -> Result<T, String> + Send,
+) -> Result<T, String> {
+    let threads = match threads {
         0 => std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1).max(1)),
         n => n,
     };
-    let pool = rayon::ThreadPoolBuilder::new()
+    rayon::ThreadPoolBuilder::new()
         .num_threads(threads)
-        .build()
-        .map_err(|e| e.to_string())?;
-    pool.install(|| {
-        let scan = scan::collect(host, c, inst, s.advanced.include_bsa).map_err(|e| {
-            if c.stopped() {
-                "Cancelled.".to_owned()
-            } else {
-                e
-            }
+        .build_scoped(|thread| thread.run(), |pool| pool.install(f))
+        .map_err(|e| e.to_string())?
+}
+
+fn execute(host: &Host, c: &Control, s: &mut Settings, prepare: bool) -> Result<String, String> {
+    c.check()?;
+    let _lock = FileLock::take(&host.data.join("run.lock"), Duration::ZERO)
+        .map_err(|e| e.to_string())?
+        .ok_or("MippRs is already working in another window.")?;
+    if prepare && modscan::pgp::running(&(host.processes)()) && c.finish_preparing() {
+        return Ok(String::new());
+    }
+    let mut inst = Instance::load(&s.instance, Some(&s.profile)).map_err(|e| e.to_string())?;
+    inst.leave_out = Some(s.output.clone());
+    let files = Files::new();
+    let read = |settings: &Settings| {
+        let scan =
+            scan::collect(host, c, inst.clone(), settings.advanced.include_bsa).map_err(|e| {
+                if c.stopped() {
+                    "Cancelled.".to_owned()
+                } else {
+                    e
+                }
+            })?;
+        c.check()?;
+        let headers = plan::read_headers(host, c, settings, &files, &scan)?;
+        Ok::<_, String>((scan, headers))
+    };
+    let (out, prepared) = if prepare {
+        // These switches can still change before Start. Apply them when planning.
+        s.pbr = true;
+        s.complex = true;
+        let handoff = std::thread::scope(|scope| {
+            let reader = scope.spawn(|| {
+                let result = guarded(
+                    || in_pool(s.advanced.threads, || read(s)),
+                    "Could not read your mods.",
+                );
+                c.finish_preparing();
+                result
+            });
+            let mut state = c
+                .wake
+                .wait_while(c.state.lock().unwrap(), |state| {
+                    state.preparing.is_some() && !c.stopped()
+                })
+                .unwrap();
+            let Some(start) = state.start.take() else {
+                return Ok::<_, String>(None);
+            };
+            drop(state);
+            c.check()?;
+            let out = open_output(&start, &inst).inspect_err(|_| {
+                c.cancelled.store(true, Ordering::Relaxed);
+                c.wake.notify_all();
+            })?;
+            let result = reader.join().map_err(|_| "Could not read your mods.")??;
+            Ok(Some((start, out, result)))
         })?;
+        let Some((start, out, result)) = handoff else {
+            return Ok(String::new());
+        };
+        *s = start;
+        (out, Some(result))
+    } else {
+        (open_output(s, &inst)?, None)
+    };
+    c.check()?;
+    in_pool(s.advanced.threads, || {
+        let (scan, headers) = match prepared {
+            Some(result) => result,
+            None => read(s)?,
+        };
+        c.check()?;
         let mut report = Report::default();
         report.total = scan.found.len() + scan.excluded.len();
         for (path, reason) in out.interrupted() {
@@ -267,37 +411,7 @@ fn execute(host: &Host, c: &Control, s: &mut Settings) -> Result<String, String>
         for (name, why) in &scan.gaps {
             report.line("Gaps", format_args!("{name} — {why}"));
         }
-        let new: Vec<_> = scan
-            .gaps
-            .keys()
-            .filter(|name| !out.accepted_gaps().contains(*name))
-            .collect();
-        if !new.is_empty() {
-            let mut names = new
-                .iter()
-                .take(2)
-                .map(|n| {
-                    Path::new(n)
-                        .file_name()
-                        .and_then(|f| f.to_str())
-                        .unwrap_or(n)
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
-            if new.len() > 2 {
-                names.push_str(&format!(" and {} more", new.len() - 2));
-            }
-            c.ask(
-                format!("These could not be read: {names}. Results may be wrong without them."),
-                &["Go on", "Stop"],
-            )?;
-        }
-        if !new.is_empty() || scan.gaps.len() != out.accepted_gaps().len() {
-            out.accept_gaps(scan.gaps.keys().cloned().collect());
-            out.save()?;
-        }
-        let files = Files::new();
-        let plan = plan::build(host, c, s, &files, &out, scan, &mut report)?;
+        let plan = plan::build(c, s, headers, &out, scan, &mut report)?;
         c.check()?;
         if c.trial.is_some() {
             c.phase("Checking space", 0, 0);
@@ -323,9 +437,12 @@ fn execute(host: &Host, c: &Control, s: &mut Settings) -> Result<String, String>
             report.save(&host.report, s, Some(&plan), "Preview")?;
             c.ask(
                 format!(
-                    "{} would change and need {}. Details are in mippr-report.txt. Write them now?",
+                    "{} would change and need {}. {} Write them now?",
                     textures(plan.writes.len()),
-                    size(plan.bytes)
+                    size(plan.bytes),
+                    report
+                        .notice()
+                        .unwrap_or_else(|| "Details are in mippr-report.txt.".into())
                 ),
                 &["Write", "Cancel"],
             )?;
