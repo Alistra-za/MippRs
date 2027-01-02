@@ -34,7 +34,9 @@ Rules still apply.
 MippRs saves `mippr.toml` and `mippr-report.txt` beside the program.
 Set `summary_first = true` in `mippr.toml` to see the plan and choose **Write** or **Cancel**.
 You cannot yet untick individual textures in the summary. Use a single-texture rule instead.
-MippRs cannot yet make new mipmaps for cubemaps or complex grass.
+
+Cubemap mipmaps sample across face edges and keep high dynamic range in float textures.
+For complex grass with power-of-two sides, MippRs filters colour and normals separately down to 1×2 and writes the result only if Community Shaders can still recognise it.
 
 Under **Mips**, choose **Fast**, **Default** or **Max** for encoding quality.
 *Make mipmaps* starts at Fast. Resize presets keep your choice. Rules that make mipmaps or compress textures use that quality.

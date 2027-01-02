@@ -60,11 +60,11 @@ Types come from the winning meshes first, then winning plugin texture sets and o
 | Type | Textures | New mips made as |
 |---|---|---|
 | **Vanilla** | | |
-| Colour | slot 0 diffuse, effect shader source, the `_i` inner layer of multilayer parallax | colour, by alpha use |
+| Colour | slot 0 diffuse, effect shader source, the `_i` inner layer of multilayer parallax | colour by alpha use, with the lower half of complex grass treated as a normal map |
 | Normal maps | slot 1, tangent or model space | normal or model-space normal, hair normal + flow: stored data |
 | Shine and glow | specular, environment mask, glow, `_sk` and other light-through maps, PBR glow | glow, `_sk` and light-through maps: colour with `Data`; specular and masks: stored data |
 | Parallax | height maps, PBR displacement too | stored data |
-| Cubemaps | environment cubes | none yet |
+| Cubemaps | environment cubes | colour in linear light across all six faces, alpha as data |
 | **Complex material** | | |
 | Complex material | an environment mask that Tessalith's rules recognise as complex material | stored data |
 | **Community Shaders** | | |
@@ -105,7 +105,7 @@ Records are used where they exist, because many mods keep their meshes in folder
 
 **Face data is not looked at:** everything under `textures\actors\character\facegendata\` is taken as a face tint, typed Colour, without a scan or a check of who uses it. Only the folder is listed.
 
-**Complex grass** is one texture with the colour in its top half and a normal map in its bottom half. Ordinary mips would mix the halves and treat the normals as colour. So only colour textures of kind Grass whose height is twice their width are opened and tested, with Tessalith's own test; no other texture is checked. A texture that passes gets no new or rebuilt mips until Tessalith can make them, and is listed. Shrinking it by dropping stored mips is fine, because both halves halve alike. Compression with stored mips is fine too.
+**Complex grass** is detected with Tessalith's test on colour textures of kind Grass whose height is twice their width. It needs power-of-two sides. The top half uses colour and the texture's alpha settings, the bottom half uses tangent normals with alpha as data, and the two chains end together at 1×2. Every edited result must still pass the grass test before writing.
 
 **Alpha use**, for colour mips: a blend property gives `Blend`; an alpha test gives `Cutout` with the largest threshold of the shapes, also when a shape does both; otherwise `Data`, so a mask or gloss in alpha is kept. `Opaque` is never chosen. (Call)
 
@@ -117,7 +117,7 @@ Order: make mips, then resize, then compress. Each part has its own switch. Kept
 - Colour in linear light, normals renormalised, the rest as stored data.
 - *Bake normals into roughness* (default on): new mips of an RMAOS or a complex material get rougher where the normal map of the same set is bumpy. Needs a matching normal; without one the mips are made plain.
 - *Fill colour behind transparency* (default on): colour under fully transparent pixels of new mips is filled from the visible neighbours, for `Blend` and `Cutout`.
-- Cubemaps get no new mips until Tessalith can make them; they are listed.
+- Cubemaps sample across face edges using the game's 1.6 gamma. Float textures stay linear and keep their high dynamic range. A flat texture in a cubemap slot gets no new mips.
 
 **Resize.** Max and min per type.
 - *Max* limits the long side. It offers No limit, 8192 to 256, half or quarter of its own size, or the same as, half or a quarter of the colour texture of its set. Use the largest colour after resizing, counting an unchanged colour at its original size. Without a colour the size stays.
@@ -233,8 +233,8 @@ One window of about 760 x 720, not maximisable, in the layout of PGPatcher's lau
 3. `add` and `replace`: bake a given normal map into the roughness of an RMAOS or the gloss of a complex material.
 4. `modscan`: one query that returns all winning textures with slot, shader type, flags, alpha and mesh path, on the meshes the game loads; texture names from other plugin records; a scan that leaves one mod out.
 5. The reader for the PBR JSON files, now inside the GUI crate, as a library.
-6. Cube support in `add` and `replace` (later; nothing waits for it).
-7. Complex grass: its test as a public call on a finished DDS, and `add` and `replace` that build each half on its own (the building part later; nothing waits for it).
+6. MippRs builds cube chains with `texcore::cube::sample::mip_chain`.
+7. MippRs uses `is_complex_grass` and runs `add` or `replace` on each half.
 8. `add` and `replace`: an argument for the encoding quality (Fast, Default, Max). Done in `8d7e16689`: `add` and `replace` take `engine::config::Effort`. The pin moves with stage 2. Item 1 should take the same argument.
 
 1 to 3 and 8 extend `engine::mip_edit`; 4 and 5 belong to the team that owns `modscan` and the GUI's mesh view. MippRs' `settings`, `rules` and both windows do not wait for any of them.

@@ -10,6 +10,7 @@ pub mod output;
 pub mod rules;
 pub mod run;
 pub mod settings;
+mod special_mips;
 pub mod window;
 pub mod work;
 

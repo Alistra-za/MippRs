@@ -300,6 +300,55 @@ fn a_run_changes_textures_and_leaves_originals_alone() {
 }
 
 #[test]
+fn cube_and_grass_resize_from_new_mips_only_once() {
+    use texcore::dds::{dds_bytes, dds_bytes_cube, DdsDesc, Format, ResolvedHeader};
+    let mut g = Game::new();
+    g.resize();
+    let cube = "textures/sky.dds";
+    let grass = "textures/grass.dds";
+    write(
+        g.low().join("Art.esp"),
+        plugin(Some((b"GRAS", b"MODL", "plant.nif"))),
+    );
+    write(
+        g.low().join("meshes/plant.nif"),
+        mesh(&[grass, "", "", "", cube]),
+    );
+    let mut desc = DdsDesc {
+        width: 16,
+        height: 16,
+        format: Format::Rgba8,
+        srgb: false,
+        header: ResolvedHeader::Legacy,
+    };
+    write(
+        g.low().join(cube),
+        dds_bytes_cube(&desc, &vec![vec![60; 1024]; 6]).unwrap(),
+    );
+    desc.height = 32;
+    let pixels = [[50; 4].repeat(256), [255, 128, 128, 70].repeat(256)].concat();
+    write(
+        g.low().join(grass),
+        dds_bytes(&desc, std::slice::from_ref(&pixels)).unwrap(),
+    );
+    g.run();
+    for name in [cube, grass] {
+        assert!(g.out(name).is_file(), "{}", g.report());
+        assert_eq!(dimensions(g.out(name)), (8, 4));
+    }
+    assert!(g.run().starts_with("0 textures changed"));
+    let broken = "textures/broken.dds";
+    write(g.low().join("meshes/plant.nif"), mesh(&[broken]));
+    write(
+        g.low().join(broken),
+        dds_bytes(&desc, &[pixels, vec![0; 512]]).unwrap(),
+    );
+    g.run();
+    assert!(!g.out(broken).try_exists().unwrap());
+    assert!(g.report().contains("complex grass"), "{}", g.report());
+}
+
+#[test]
 fn a_second_run_writes_nothing() {
     let mut g = Game::new();
     g.run();

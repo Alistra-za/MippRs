@@ -225,7 +225,11 @@ fn inspect(bytes: &[u8], len: u64, probe: Probe, file: Option<fs::File>) -> Resu
                 dds.format,
                 Rgba8 { .. } | Bgra8 { .. } | Bgrx8 | Rgb8 | Rg8 | R8
             ),
-            mips_possible: levels_to_add(&dds).is_ok(),
+            mips_possible: if dds.is_cubemap || grass {
+                crate::special_mips::format(&dds).is_ok()
+            } else {
+                levels_to_add(&dds).is_ok()
+            },
             complex,
             grass,
         })
@@ -242,7 +246,7 @@ struct Cached {
 }
 
 type ByPath = HashMap<String, Cached>;
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 #[derive(Serialize, Deserialize)]
 struct CachedHair(Stamp, bool, #[serde(skip)] AtomicBool);

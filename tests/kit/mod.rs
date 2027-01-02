@@ -95,7 +95,7 @@ pub fn lighting_mesh(slots: &[&str], ty: i32, flags: i32, strings: &[&str]) -> V
     out
 }
 
-fn plugin(texture: Option<&str>) -> Vec<u8> {
+pub fn plugin(reference: Option<(&[u8; 4], &[u8; 4], &str)>) -> Vec<u8> {
     fn record(name: &[u8; 4], id: u32, sub: &[u8; 4], data: &[u8]) -> Vec<u8> {
         let mut v = name.to_vec();
         v.extend((data.len() as u32 + 6).to_le_bytes());
@@ -109,13 +109,13 @@ fn plugin(texture: Option<&str>) -> Vec<u8> {
         v
     }
     let mut v = record(b"TES4", 0, b"HEDR", &[0; 12]);
-    if let Some(path) = texture {
-        let txst = record(b"TXST", 0x812, b"TX00", format!("{path}\0").as_bytes());
+    if let Some((kind, field, path)) = reference {
+        let item = record(kind, 0x812, field, format!("{path}\0").as_bytes());
         v.extend(b"GRUP");
-        v.extend((24 + txst.len() as u32).to_le_bytes());
-        v.extend(b"TXST");
+        v.extend((24 + item.len() as u32).to_le_bytes());
+        v.extend(kind);
         v.extend([0; 12]);
-        v.extend(txst);
+        v.extend(item);
     }
     v
 }
@@ -199,7 +199,10 @@ impl Game {
             "[General]\nLocalSettings=true\n",
         );
         write(instance.join("profiles/Default/plugins.txt"), "*Art.esp\n");
-        write(instance.join("mods/Low/Art.esp"), plugin(Some(C)));
+        write(
+            instance.join("mods/Low/Art.esp"),
+            plugin(Some((b"TXST", b"TX00", C))),
+        );
         for (name, path) in [("a", A), ("b", B), ("other", "textures/other.dds")] {
             write(
                 instance.join(format!("mods/Low/meshes/{name}.nif")),

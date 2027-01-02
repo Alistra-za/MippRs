@@ -1,7 +1,8 @@
 use crate::facts::{Make, Place};
 use crate::files::{Head, Stamp};
-use crate::rules::{AlphaUse, Edit, Mips};
+use crate::rules::{AlphaUse, Edit, Layout, Mips};
 use crate::settings::{Quality, Type};
+use crate::special_mips;
 use engine::config::Effort;
 use engine::mip_edit::{self, Alpha, Bake, Content, Options, Refused};
 use std::borrow::Cow;
@@ -12,6 +13,7 @@ use texcore::mip_edit::check_shape;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Job {
+    pub layout: Layout,
     pub mips: Option<Mips>,
     pub content: Option<Content>,
     pub to: Option<(u32, u32)>,
@@ -37,6 +39,11 @@ impl Job {
         alpha: AlphaUse,
         quality: Quality,
     ) -> Result<Job, String> {
+        let make = match edit.layout {
+            Layout::Cube => Some(Make::Stored),
+            Layout::Grass => Some(Make::Colour),
+            Layout::Flat => make,
+        };
         let content = make.map(|make| match make {
             Make::Colour => Content::Colour(match alpha {
                 AlphaUse::Data => Alpha::Data,
@@ -52,6 +59,7 @@ impl Job {
             return Err("Cannot tell how to make mipmaps for this texture.".into());
         }
         Ok(Job {
+            layout: edit.layout,
             mips: edit.mips,
             content,
             to: edit.to,
@@ -62,14 +70,27 @@ impl Job {
     }
 
     pub fn key(&self, normal: Option<&NormalId>) -> String {
+        let layout = match self.layout {
+            Layout::Flat => "",
+            Layout::Cube => " cube",
+            Layout::Grass => " grass",
+        };
         if self.mips.is_none() && !self.compress {
-            return format!("{TESSALITH} resize {:?}", self.to);
+            return format!("{TESSALITH}{layout} resize {:?}", self.to);
         }
         let bake = self.mips.filter(|m| m.bake).map(|_| (self.ty, normal));
         format!(
-            "{TESSALITH} {:?} {:?} {:?} {:?} {} {bake:?}",
+            "{TESSALITH}{layout} {:?} {:?} {:?} {:?} {} {bake:?}",
             self.mips, self.content, self.effort, self.to, self.compress
         )
+    }
+
+    fn levels_before_resize(&self, full: usize, stored: usize) -> usize {
+        match self.mips {
+            None => stored,
+            Some(m) if self.layout == Layout::Grass && (m.rebuild || stored < full) => full - 1,
+            Some(_) => full,
+        }
     }
 }
 
@@ -104,7 +125,13 @@ pub fn edit_with_report(
         } else {
             mip_edit::add
         };
-        let mut result = make(bytes, content, options);
+        let mut result = match job.layout {
+            Layout::Flat => make(bytes, content, options),
+            Layout::Cube => special_mips::cube(bytes, &header(bytes)?, mips.rebuild, options),
+            Layout::Grass => {
+                special_mips::grass(bytes, &header(bytes)?, mips.rebuild, content, options)
+            }
+        };
         if let Err(Refused::Normal(reason)) = result {
             warning = Some(format!("Made mipmaps without the normal map. {reason}"));
             options.bake = None;
@@ -162,6 +189,7 @@ pub fn check(bytes: &[u8], result: &[u8], job: &Job) -> Result<(), String> {
         src.format
     };
     if dst.format != expected
+        || (!job.compress && dst.header_kind != src.header_kind)
         || dst.is_cubemap != src.is_cubemap
         || alpha_mode(&src) != alpha_mode(&dst)
     {
@@ -172,11 +200,7 @@ pub fn check(bytes: &[u8], result: &[u8], job: &Job) -> Result<(), String> {
     let full = full_chain_len(src.width, src.height);
     let remaining = full_chain_len(dst.width, dst.height);
     let dropped = full.saturating_sub(remaining);
-    let count = if job.mips.is_some() {
-        full
-    } else {
-        src.levels.len()
-    };
+    let count = job.levels_before_resize(full, src.levels.len());
     if (dst.width, dst.height) != top
         || (
             (src.width >> dropped).max(1),
@@ -205,17 +229,21 @@ pub fn check(bytes: &[u8], result: &[u8], job: &Job) -> Result<(), String> {
             }
         }
     }
+    if job.layout == Layout::Grass
+        && !mip_edit::is_complex_grass(result).map_err(|e| e.to_string())?
+    {
+        return Err("Community Shaders would no longer recognise this as complex grass.".into());
+    }
     Ok(())
 }
 
 fn output_levels(head: &Head, job: &Job) -> impl Iterator<Item = (u32, u32)> {
     let (w, h) = job.to.unwrap_or(head.levels[0]);
-    let (last_w, last_h) = if job.mips.is_some() {
-        (1, 1)
-    } else {
-        *head.levels.last().unwrap()
-    };
-    let count = (full_chain_len(w, h) + 1).saturating_sub(full_chain_len(last_w, last_h));
+    let full = full_chain_len(head.levels[0].0, head.levels[0].1);
+    let dropped = full.saturating_sub(full_chain_len(w, h));
+    let count = job
+        .levels_before_resize(full, head.levels.len())
+        .saturating_sub(dropped);
     (0..count).map(move |i| ((w >> i).max(1), (h >> i).max(1)))
 }
 
@@ -225,8 +253,13 @@ fn pixels((w, h): (u32, u32)) -> u64 {
 
 pub fn memory(head: &Head, file_bytes: u64, normal: Option<(&Head, u64)>, job: &Job) -> u64 {
     let mut total = file_bytes.saturating_mul(2);
+    if head.grass && job.mips.is_none() {
+        // The final grass test decodes the entire new top level.
+        total = total.saturating_add(pixels(job.to.unwrap_or(head.levels[0])).saturating_mul(20));
+    }
     if let Some(mips) = job.mips {
-        let (w, h) = if mips.rebuild {
+        // Both grass halves include the stored levels, even for Add.
+        let (w, h) = if mips.rebuild || head.grass {
             head.levels[0]
         } else {
             *head.levels.last().unwrap()
@@ -235,7 +268,10 @@ pub fn memory(head: &Head, file_bytes: u64, normal: Option<(&Head, u64)>, job: &
             job.content,
             Some(Content::Colour(Alpha::Blend | Alpha::Cutout { .. }))
         );
-        let rate = if fill || !w.is_multiple_of(2) || !h.is_multiple_of(2) || h <= 16 {
+        let rate = if head.cube {
+            // All six float faces and their smaller levels stay live together.
+            6 * 32
+        } else if head.grass || fill || !w.is_multiple_of(2) || !h.is_multiple_of(2) || h <= 16 {
             40
         } else {
             10

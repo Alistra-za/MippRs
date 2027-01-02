@@ -534,6 +534,48 @@ fn missing_mips() {
 }
 
 #[test]
+fn real_cubes_and_grass_can_make_the_size_they_need() {
+    let mut s = Settings {
+        resize: true,
+        ..Settings::default()
+    };
+    s.advanced.complete_at = 1;
+    let mut cube = texture(Cubemap, 4096);
+    cube.cube = true;
+    let mut grass = texture(Colour, 2048);
+    grass.complex_grass = true;
+    grass.levels = vec![(2048, 4096)];
+    for f in [&cube, &grass] {
+        let e = edit(&s, f);
+        assert!(
+            e.mips.is_some() && e.to.is_some() && e.skips.is_empty(),
+            "{e:?}"
+        );
+    }
+    cube.primary = Some(Rmaos);
+    cube.types = [Rmaos].into();
+    cube.has_normal = true;
+    assert!(!edit(&s, &cube).mips.unwrap().bake);
+    assert_eq!(
+        edit(&s, &texture(Cubemap, 8)).skips[0].text(),
+        "it is in a cubemap slot but is no cubemap"
+    );
+    s.resize = false;
+    grass.levels = vec![(6, 12)];
+    assert!(edit(&s, &grass).skips[0].text().contains("power"));
+    grass.levels = vec![(8, 16), (4, 8), (2, 4)];
+    assert!(edit(&s, &grass).mips.is_some());
+    for size in [(1, 2), (1, 1)] {
+        grass.levels.push(size);
+        assert!(!edit(&s, &grass).changes());
+    }
+    s.mip_mode = MipMode::Rebuild;
+    assert!(edit(&s, &grass).mips.unwrap().rebuild);
+    grass.levels = vec![(1, 2)];
+    assert!(!edit(&s, &grass).changes());
+}
+
+#[test]
 fn blocked_mips_say_why_only_when_they_were_needed() {
     let s = Settings::default();
     let fact = texture(Colour, 256);
@@ -552,21 +594,7 @@ fn blocked_mips_say_why_only_when_they_were_needed() {
             },
             Skip::SeveralTypes,
         ),
-        (texture(Cubemap, 256), Skip::Cube),
-        (
-            Fact {
-                cube: true,
-                ..fact.clone()
-            },
-            Skip::Cube,
-        ),
-        (
-            Fact {
-                complex_grass: true,
-                ..fact.clone()
-            },
-            Skip::ComplexGrass,
-        ),
+        (texture(Cubemap, 256), Skip::CubeSlot),
         (
             Fact {
                 mips_possible: false,
@@ -600,13 +628,6 @@ fn resize_without_a_stored_mip() {
     assert_eq!(e.to, Some((2048, 2048)));
     assert!(e.mips.is_some() && e.skips.is_empty());
     for (mut f, reason) in [
-        (
-            Fact {
-                cube: true,
-                ..fact.clone()
-            },
-            Skip::Cube,
-        ),
         (
             Fact {
                 mips_possible: false,

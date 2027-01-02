@@ -217,8 +217,8 @@ pub enum Skip {
     Unread,
     Unclear,
     SeveralTypes,
-    Cube,
-    ComplexGrass,
+    CubeSlot,
+    GrassSize,
     Format,
     NoStoredMip,
     Gradient,
@@ -234,8 +234,8 @@ impl Skip {
             Self::Unread => "it could not be read",
             Self::Unclear => "its use is unclear, so its mips were left alone",
             Self::SeveralTypes => "it is used in several ways, so its mips were left alone",
-            Self::Cube => "new mips for cubemaps are not possible yet",
-            Self::ComplexGrass => "new mips for complex grass are not possible yet",
+            Self::CubeSlot => "it is in a cubemap slot but is no cubemap",
+            Self::GrassSize => "complex grass needs sides that are powers of two",
             Self::Format => "new mips are not possible for its format",
             Self::NoStoredMip => "it holds no small enough mip, and making mips is off for it",
             Self::Gradient => "a colour gradient, compression would show as bands",
@@ -245,8 +245,17 @@ impl Skip {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Layout {
+    #[default]
+    Flat,
+    Cube,
+    Grass,
+}
+
 #[derive(Debug, Default)]
 pub struct Edit {
+    pub layout: Layout,
     pub mips: Option<Mips>,
     pub to: Option<(u32, u32)>,
     pub compress: bool,
@@ -280,7 +289,10 @@ fn size(fact: &Fact, max: Max, min: u32, colour: Option<u32>) -> (u32, u32) {
     };
     while long(current) > limit.max(1) {
         let next = ((current.0 / 2).max(1), (current.1 / 2).max(1));
-        if next.0.min(next.1) < min || (fact.block && !whole_blocks(next)) {
+        if next.0.min(next.1) < min
+            || (fact.block && !whole_blocks(next))
+            || (fact.complex_grass && next.1 < 2)
+        {
             break;
         }
         current = next;
@@ -293,9 +305,10 @@ fn mips(s: &Settings, fact: &Fact, line: &Line) -> Result<Option<Mips>, Skip> {
         return Ok(None);
     }
     let mode = line.build.unwrap_or(s.mip_mode);
+    let end = if fact.complex_grass { 2 } else { 1 };
     let needed = match mode {
-        MipMode::Add => long(*fact.levels.last().unwrap()) > s.advanced.complete_at,
-        MipMode::Rebuild => long(fact.levels[0]) > 1,
+        MipMode::Add => long(*fact.levels.last().unwrap()) > s.advanced.complete_at.max(end),
+        MipMode::Rebuild => long(fact.levels[0]) > end,
     };
     if !needed {
         return Ok(None);
@@ -304,19 +317,25 @@ fn mips(s: &Settings, fact: &Fact, line: &Line) -> Result<Option<Mips>, Skip> {
     if !fact.one_way || fact.types.len() > 1 {
         return Err(Skip::SeveralTypes);
     }
-    if fact.cube || ty == Type::Cubemap {
-        return Err(Skip::Cube);
-    }
-    if fact.complex_grass {
-        return Err(Skip::ComplexGrass);
+    if ty == Type::Cubemap && !fact.cube {
+        return Err(Skip::CubeSlot);
     }
     if !fact.mips_possible {
         return Err(Skip::Format);
     }
     Ok(Some(Mips {
         rebuild: mode == MipMode::Rebuild,
-        bake: s.bake && !line.bake_off && ty.bakes() && fact.has_normal,
-        fill: s.fill && !line.fill_off && ty.is_colour() && fact.alpha != AlphaUse::Data,
+        bake: !fact.cube
+            && !fact.complex_grass
+            && s.bake
+            && !line.bake_off
+            && ty.bakes()
+            && fact.has_normal,
+        fill: !fact.cube
+            && s.fill
+            && !line.fill_off
+            && ty.is_colour()
+            && fact.alpha != AlphaUse::Data,
     }))
 }
 
@@ -334,11 +353,20 @@ fn plan_one(
         edit.skips.push(reason);
     } else if fact.levels.is_empty() {
         edit.skips.push(Skip::Unread);
+    } else if fact.complex_grass && !fact.levels[0].0.is_power_of_two() {
+        edit.skips.push(Skip::GrassSize);
     }
     if !edit.skips.is_empty() {
         return edit;
     }
 
+    edit.layout = if fact.cube {
+        Layout::Cube
+    } else if fact.complex_grass {
+        Layout::Grass
+    } else {
+        Layout::Flat
+    };
     let primary = fact.primary.unwrap_or(Type::Colour);
     let line = matcher.effective(fact, primary);
     match mips(s, fact, &line) {

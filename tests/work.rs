@@ -2,7 +2,7 @@ use engine::config::Effort;
 use engine::mip_edit::{self, Alpha, Content};
 use mipprs::facts::{Make, Place, Probe};
 use mipprs::files::{head, Stamp};
-use mipprs::rules::{AlphaUse, Edit, Mips};
+use mipprs::rules::{AlphaUse, Edit, Layout, Mips};
 use mipprs::settings::{Quality, Type};
 use mipprs::work::{check, edit, edit_with_report, memory, result_bytes, Job, NormalId};
 use texcore::dds::{
@@ -48,6 +48,7 @@ const ADD: Mips = Mips {
 
 fn job(mips: Option<Mips>, to: Option<(u32, u32)>, compress: bool) -> Job {
     Job {
+        layout: Layout::Flat,
         mips,
         to,
         compress,
@@ -449,5 +450,285 @@ fn odd_sizes() {
             let out = edit(&src, None, &job(Some(ADD), None, false)).unwrap();
             assert_eq!(head(&out, Probe::None).unwrap().levels, expected);
         }
+    }
+}
+
+#[test]
+fn cube_edges_use_neighbours_and_game_gamma() {
+    let mut src = texture(Format::Rgba8, 8, 8, 2, true);
+    for face in 0..6 {
+        let start = 128 + face * 320;
+        src[start..start + 256].fill(if face == 0 { 0 } else { 255 });
+        src[start + 256..start + 320]
+            .as_chunks_mut::<4>()
+            .0
+            .fill([31, 76, 177, 42]);
+    }
+    let mut j = Job {
+        layout: Layout::Cube,
+        ..job(Some(ADD), None, false)
+    };
+    let added = measured(&src, &j);
+    assert_eq!(header(&added).payload_offset(), 128);
+    for face in 0..6 {
+        for i in 0..2 {
+            assert_eq!(level(&added, face, i), level(&src, face, i));
+        }
+        for i in 2..4 {
+            assert!(level(&added, face, i)
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|p| *p == [31, 76, 177, 42]));
+        }
+    }
+    let mut bad = added.clone();
+    bad[128 + 5 * 340 + 256] ^= 1;
+    assert!(check(&src, &bad, &j).is_err());
+    let mut dx10 = added.clone();
+    dx10.splice(128..128, [0; 20]);
+    patch(&mut dx10, 80, 4);
+    dx10[84..88].copy_from_slice(b"DX10");
+    patch(&mut dx10, 128, 87);
+    patch(&mut dx10, 132, 3);
+    patch(&mut dx10, 136, 4);
+    patch(&mut dx10, 140, 1);
+    assert_eq!(header(&dx10).format, header(&src).format);
+    assert!(check(&src, &dx10, &j).is_err());
+    j.mips.as_mut().unwrap().rebuild = true;
+    let rebuilt = measured(&src, &j);
+    for face in 0..6 {
+        assert_eq!(level(&rebuilt, face, 0), level(&src, face, 0));
+    }
+    let edge = &level(&rebuilt, 0, 1)[4..8];
+    assert!((1..40).contains(&edge[3]), "{edge:?}");
+    let expected = (f32::from(edge[3]) / 255.).powf(1. / 1.6) * 255.;
+    assert!((f32::from(edge[0]) - expected).abs() < 2.);
+    assert_eq!(&level(&rebuilt, 0, 1)[20..24], &[0; 4]);
+    let h = head(&src, Probe::None).unwrap();
+    assert!(memory(&h, 0, None, &j) >= 6 * 8 * 8 * 16);
+}
+
+#[test]
+fn bc6h_cube_stays_above_white() {
+    use engine::config::{Subtype, Target};
+    use engine::encode::{encode_level, EncodeCtx};
+    use engine::presets::PresetRegistry;
+    use engine::quantize::EncoderInput;
+    let mut p = PresetRegistry::builtin()
+        .unwrap()
+        .base_profile(Target::Cs, Subtype::GenericData);
+    p.format = Format::Bc6hUf16;
+    p.encoder.effort = Effort::Fast;
+    let block = encode_level(
+        &EncoderInput::Hdr(vec![[0x4400; 4]; 16]),
+        4,
+        4,
+        &p,
+        &EncodeCtx::default(),
+    )
+    .unwrap();
+    let mut src = texture(p.format, 4, 4, 1, true);
+    src[148..].copy_from_slice(&block.repeat(6));
+    let j = Job {
+        layout: Layout::Cube,
+        ..job(Some(ADD), None, false)
+    };
+    let out = measured(&src, &j);
+    let px = texcore::decode::decode_input_level_rgba(header(&out).format, 1, 1, level(&out, 5, 2))
+        .unwrap();
+    assert!((px[0][0] - 4.).abs() < 0.1);
+}
+
+#[test]
+fn cube_keeps_hdr_and_dx10_fields() {
+    let j = Job {
+        layout: Layout::Cube,
+        ..job(Some(ADD), None, false)
+    };
+    let mut src = texture(Format::Rgba16f, 4, 4, 1, true);
+    let start = header(&src).payload_offset();
+    let pixel = [0, 0x44, 0, 0xc0, 0, 0x3c, 0, 0x38];
+    src[start..].as_chunks_mut::<8>().0.fill(pixel);
+    let out = measured(&src, &j);
+    assert_eq!(level(&out, 5, 2), pixel);
+    let mut bc7 = texture(Format::Bc7, 8, 8, 1, true);
+    patch(&mut bc7, 144, 1);
+    let out = measured(&bc7, &j);
+    assert_eq!(&out[128..148], &bc7[128..148]);
+    assert_eq!(header(&out).format, Pixel::Bc7 { srgb: true });
+    let mut bc1 = texture(Format::Bc1, 4, 4, 1, true);
+    bc1[128..]
+        .as_chunks_mut::<8>()
+        .0
+        .fill([0, 0, 0, 0, 255, 255, 255, 255]);
+    let out = measured(&bc1, &j);
+    let rgba =
+        texcore::decode::decode_input_level_rgba(header(&out).format, 1, 1, level(&out, 0, 2))
+            .unwrap();
+    assert_eq!(rgba[0][3], 0.);
+}
+
+fn grass() -> Vec<u8> {
+    let mut src = texture(Format::Rgba8, 8, 16, 1, false);
+    src[128..384]
+        .as_chunks_mut::<8>()
+        .0
+        .fill([21, 105, 202, 0, 21, 105, 202, 255]);
+    src[384..]
+        .as_chunks_mut::<8>()
+        .0
+        .fill([255, 128, 128, 20, 128, 128, 255, 60]);
+    src
+}
+
+fn grass_job() -> Job {
+    Job {
+        layout: Layout::Grass,
+        content: Some(Content::Colour(Alpha::Cutout { threshold: 127 })),
+        ..job(Some(ADD), None, false)
+    }
+}
+
+#[test]
+fn grass_fill_changes_only_hidden_colour_in_new_levels() {
+    let mut src = grass();
+    src[128..256].fill(0);
+    let j = grass_job();
+    let plain = edit(&src, None, &j).unwrap();
+    let filled = edit(
+        &src,
+        None,
+        &Job {
+            mips: Some(Mips { fill: true, ..ADD }),
+            ..j
+        },
+    )
+    .unwrap();
+    assert_eq!(&filled[128..src.len()], &src[128..]);
+    let a = level(&plain, 0, 1);
+    let b = level(&filled, 0, 1);
+    assert_ne!(&a[..32], &b[..32]);
+    assert_eq!(&a[32..], &b[32..]);
+}
+
+#[test]
+fn grass_memory_covers_the_stored_halves_even_when_resizing() {
+    let mut h = head(&grass(), Probe::Grass).unwrap();
+    h.block = true;
+    h.format = "Bc7 { srgb: false }".into();
+    h.levels = vec![(1024, 2048), (512, 1024), (256, 512), (128, 256), (64, 128)];
+    let j = Job {
+        to: Some((32, 64)),
+        ..grass_job()
+    };
+    assert!(memory(&h, 2800000, None, &j) >= 1024 * 2048 * 16);
+}
+
+#[test]
+fn grass_keeps_coverage_and_normalizes_only_the_bottom() {
+    let src = grass();
+    let j = grass_job();
+    let out = edit(&src, None, &j).unwrap();
+    assert_eq!(header(&out).mip_count, 4);
+    assert_eq!(
+        result_bytes(&head(&src, Probe::Grass).unwrap(), &j),
+        out.len() as u64 + 20
+    );
+    let mut other = src.clone();
+    other[384..]
+        .as_chunks_mut::<4>()
+        .0
+        .fill([128, 255, 128, 255]);
+    let second = edit(&other, None, &j).unwrap();
+    for i in 1..4 {
+        let data = level(&out, 0, i);
+        let (top, bottom) = data.split_at(data.len() / 2);
+        assert_eq!(top, &level(&second, 0, i)[..top.len()]);
+        assert_eq!(
+            top.as_chunks::<4>().0.iter().filter(|p| p[3] > 127).count(),
+            (top.len() / 4).div_ceil(2)
+        );
+        for p in bottom.as_chunks::<4>().0 {
+            assert_eq!(p[3], 40);
+            assert!(p[0].abs_diff(218) <= 1 && p[2].abs_diff(218) <= 1, "{p:?}");
+        }
+    }
+    let extra = mip_edit::add(&src, j.content.unwrap(), mip_edit::Options::new(j.effort)).unwrap();
+    assert!(check(&src, &extra, &j).is_err());
+    let mut resize = Job {
+        to: Some((4, 8)),
+        mips: None,
+        ..j
+    };
+    let mut bad = out.clone();
+    bad[640..768].fill(0);
+    assert!(edit(&bad, None, &resize)
+        .unwrap_err()
+        .contains("complex grass"));
+    resize.compress = true;
+    assert!(edit(&bad, None, &resize)
+        .unwrap_err()
+        .contains("complex grass"));
+}
+
+#[test]
+fn grass_add_continues_even_inside_one_block() {
+    let j = grass_job();
+    let mut src = grass();
+    src[384..].as_chunks_mut::<4>().0.fill([255, 128, 128, 60]);
+    let compressed = mip_edit::compress(&src, Content::Linear, Effort::Fast).unwrap();
+    let mut full = edit(&compressed, None, &j).unwrap();
+    assert_eq!(header(&full).mip_count, 4);
+    assert_eq!(level(&full, 0, 0), level(&compressed, 0, 0));
+    for i in [2, 3] {
+        let w = 8 >> i;
+        let px =
+            texcore::decode::decode_level_rgba(header(&full).format, w, 2 * w, level(&full, 0, i))
+                .unwrap();
+        let (top, bottom) = px.split_at(px.len() / 2);
+        assert!(top.iter().all(|p| p[0] > 0.65 && p[2] < 0.25));
+        assert!(bottom.iter().all(|p| p[2] > 0.9 && p[0] < 0.6));
+    }
+    full.truncate(full.len() - 16);
+    patch(&mut full, 28, 3);
+    let added = edit(&full, None, &j).unwrap();
+    assert_eq!(&added[148..full.len()], &full[148..]);
+    assert_eq!(added.len(), full.len() + 16);
+    let mut partial = texture(Format::Rgba8, 8, 16, 2, false);
+    partial[128..640].copy_from_slice(&src[128..]);
+    partial[640..704]
+        .as_chunks_mut::<4>()
+        .0
+        .fill([30, 240, 50, 255]);
+    partial[704..]
+        .as_chunks_mut::<4>()
+        .0
+        .fill([255, 128, 128, 9]);
+    let added = edit(&partial, None, &j).unwrap();
+    assert_eq!(&added[128..partial.len()], &partial[128..]);
+    assert_eq!(level(&added, 0, 3)[1], 240);
+    let rebuild = Job {
+        mips: Some(Mips {
+            rebuild: true,
+            ..ADD
+        }),
+        ..j
+    };
+    assert_eq!(
+        edit(&partial, None, &rebuild).unwrap(),
+        edit(&src, None, &j).unwrap()
+    );
+}
+
+#[test]
+fn only_special_jobs_get_new_keys() {
+    let j = job(None, Some((8, 8)), false);
+    assert_eq!(
+        j.key(None),
+        "fdecb5a11ae95d828b3cf9e5f9802c1e77abbd08 resize Some((8, 8))"
+    );
+    for layout in [Layout::Cube, Layout::Grass] {
+        assert_ne!(Job { layout, ..j }.key(None), j.key(None));
     }
 }

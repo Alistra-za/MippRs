@@ -232,7 +232,17 @@ fn heads_say_what_the_rules_need() {
     let cube = dds_bytes_cube(&desc(Rgba8, 4, 4), &vec![vec![0; 64]; 6]).unwrap();
     let h = head(&cube, Probe::None).unwrap();
     assert_eq!(h.levels, [(4, 4)]);
-    assert!(h.cube && h.compressible && !h.mips_possible);
+    assert!(h.cube && h.compressible && h.mips_possible);
+    let mut bc2 = dds_bytes_cube(&desc(Bc3, 4, 4), &vec![vec![0; 16]; 6]).unwrap();
+    bc2[84..88].copy_from_slice(b"DXT3");
+    assert!(!head(&bc2, Probe::None).unwrap().mips_possible);
+    let mut array = dds_bytes_cube(&desc(Bc7, 4, 4), &vec![vec![0; 16]; 6]).unwrap();
+    array.extend_from_within(148..);
+    array[140] = 2;
+    assert_eq!(
+        head(&array, Probe::None).unwrap_err(),
+        "not an ordinary texture"
+    );
     let mut dxt4 = texture(Bc3);
     dxt4[84..88].copy_from_slice(b"DXT4");
     let h = head(&dxt4, Probe::None).unwrap();

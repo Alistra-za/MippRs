@@ -82,7 +82,7 @@ impl Expected {
         let levels = &row.fact.levels;
         let size = row.edit.to.unwrap_or(levels[0]);
         let count = if row.edit.mips.is_some() {
-            full_chain_len(size.0, size.1)
+            full_chain_len(size.0, size.1) - usize::from(row.fact.complex_grass)
         } else {
             levels.len() - levels.iter().position(|&level| level == size).unwrap()
         };
@@ -411,6 +411,33 @@ mod kit;
 mod tests {
     use super::{kit::*, trial};
     use std::fs;
+
+    #[test]
+    fn grass_sample_ends_at_one_by_two_after_resize() {
+        let fact = mipprs::rules::Fact {
+            complex_grass: true,
+            levels: vec![(16, 32)],
+            ..Default::default()
+        };
+        let edit = mipprs::rules::Edit {
+            to: Some((8, 16)),
+            mips: Some(mipprs::rules::Mips {
+                rebuild: false,
+                bake: false,
+                fill: false,
+            }),
+            ..Default::default()
+        };
+        let expected = super::Expected::new(super::Planned {
+            fact: &fact,
+            edit: &edit,
+            make: None,
+            in_archive: false,
+            format: None,
+            write: true,
+        });
+        assert_eq!(expected.count, 4);
+    }
 
     #[test]
     fn refuses_a_new_folder_inside_the_instance_before_writing() {
