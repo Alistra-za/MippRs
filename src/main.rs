@@ -4,28 +4,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use eframe::egui::{self, CentralPanel, ViewportBuilder, ViewportCommand, ViewportId};
-use mipprs::settings::Settings;
-use mipprs::window::{look, Available, Runner, Screen, Status};
+use mipprs::run::{Host, Worker};
+use mipprs::window::{look, Available, Screen};
 use windows::core::{w, HSTRING};
+use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Shell::ShellExecuteW;
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-
-struct StageOne;
-
-impl Runner for StageOne {
-    fn start(&mut self, _: &Settings) -> Result<(), String> {
-        Err("This version cannot change textures yet.".into())
-    }
-
-    fn cancel(&mut self) {}
-
-    fn answer(&mut self, _: usize) {}
-
-    fn status(&self) -> Status {
-        Status::Idle
-    }
-}
 
 fn inside_mo2() -> bool {
     modscan::mo2::detect_launch().is_some()
@@ -33,21 +16,39 @@ fn inside_mo2() -> bool {
         || unsafe { GetModuleHandleW(w!("usvfs_x64.dll")).is_ok() }
 }
 
-fn open_config(path: &Path) -> Result<(), String> {
-    let file = HSTRING::from(path);
-    // SAFETY: `file` is a null-terminated string that outlives the call; every other pointer is null or static.
-    let code =
-        unsafe { ShellExecuteW(None, w!("open"), &file, None, None, SW_SHOWNORMAL) }.0 as usize;
-    match code {
-        33.. => Ok(()),
-        // No program is set for .toml files.
-        31 => Command::new("notepad.exe")
-            .arg(path)
-            .spawn()
-            .map(|_| ())
-            .map_err(|e| format!("Could not open mippr.toml. {e}")),
-        _ => Err(format!("Could not open mippr.toml. Windows error {code}.")),
+fn free_space(path: &Path) -> Option<u64> {
+    for folder in path.ancestors() {
+        match folder.symlink_metadata() {
+            Ok(meta) if meta.is_dir() => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            _ => return None,
+        }
+        let name = HSTRING::from(folder.join("").as_path());
+        let mut available = 0;
+        // SAFETY: name is null-terminated and both it and the output live through the call.
+        unsafe { GetDiskFreeSpaceExW(&name, Some(&mut available), None, None) }.ok()?;
+        return Some(available);
     }
+    None
+}
+
+fn worker(local_data: &Path, config: &Path) -> Worker {
+    Worker::new(Host {
+        data: local_data.join("MippRs"),
+        report: config.with_file_name("mippr-report.txt"),
+        free_space,
+        processes: modscan::win::process_names,
+    })
+}
+
+#[test]
+fn free_space_uses_the_parent_only_for_a_missing_folder() {
+    let dir = tempfile::tempdir_in(".").unwrap();
+    let output = dir.path().join("mods").join("MippRs_Output");
+    assert!(free_space(&output).is_some_and(|bytes| bytes > 0));
+    assert!(!output.exists());
+    std::fs::write(output.parent().unwrap(), "a file").unwrap();
+    assert_eq!(free_space(&output), None);
 }
 
 struct Window {
@@ -68,7 +69,13 @@ impl eframe::App for Window {
             return;
         };
         if let Some(path) = self.config_path.take() {
-            app.set_opener(move || open_config(&path));
+            app.set_opener(move |file| {
+                Command::new("explorer.exe")
+                    .arg(path.with_file_name(file))
+                    .spawn()
+                    .map(|_| ())
+                    .map_err(|e| format!("Could not open {file}. {e}"))
+            });
         }
         if app.rules_open {
             let id = ViewportId::from_hash_of("rules");
@@ -97,7 +104,7 @@ impl eframe::App for Window {
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
-            .with_inner_size([760., 652.])
+            .with_inner_size([760., 720.])
             .with_min_inner_size([760., 200.])
             .with_max_inner_size([760., 10_000.])
             .with_maximize_button(false),
@@ -110,13 +117,12 @@ fn main() -> eframe::Result {
         Box::new(|cc| {
             look::apply(&cc.egui_ctx);
             let path = std::env::current_exe()?.with_file_name("mippr.toml");
-            let available = Available {
-                compress: false,
-                fill: false,
-                bake: false,
-            };
+            let local_data = std::env::var_os("LOCALAPPDATA")
+                .filter(|path| !path.is_empty())
+                .ok_or("Windows did not give MippRs a folder for its data.")?;
+            let runner = worker(Path::new(&local_data), &path);
             Ok(Box::new(Window {
-                screen: Screen::open(&path, inside_mo2(), available, Box::new(StageOne)),
+                screen: Screen::open(&path, inside_mo2(), Available::ALL, Box::new(runner)),
                 config_path: Some(path),
             }))
         }),
@@ -128,16 +134,13 @@ fn edit_rules_restores_and_focuses_an_open_window_once() {
     use eframe::App as _;
     use egui_kittest::{kittest::Queryable, Harness};
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(".").unwrap();
+    let path = dir.path().join("mippr.toml");
     let screen = Screen::open(
-        &dir.path().join("mippr.toml"),
+        &path,
         false,
-        Available {
-            compress: false,
-            fill: false,
-            bake: false,
-        },
-        Box::new(StageOne),
+        Available::ALL,
+        Box::new(worker(dir.path(), &path)),
     );
     let window = Window {
         screen,
@@ -155,7 +158,7 @@ fn edit_rules_restores_and_focuses_an_open_window_once() {
             .clear();
     });
     let mut h = Harness::builder()
-        .with_size([760., 652.])
+        .with_size([760., 720.])
         .with_context_setup(|ctx| {
             ctx.set_embed_viewports(false);
             look::apply(ctx);

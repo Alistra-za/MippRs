@@ -2,14 +2,21 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, vec2, Button, Color32, Response, RichText, Ui};
 
-use super::{AfterSave, App, Available, Status};
+use super::{AfterSave, App, Available, Question, Status};
 use crate::settings::{Max, MipMode, Preset, Quality, Settings, Type};
 
 impl App {
     pub fn main_ui(&mut self, ui: &mut Ui) {
         let status = self.runner.status();
-        let running = matches!(status, Status::Running { .. } | Status::Ask { .. });
+        let running = status.running();
+        if running {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(100));
+        }
         egui::ScrollArea::vertical().show(ui, |ui| {
+            if matches!(self.question, Some(Question::Stopping)) {
+                ui.disable();
+            }
             ui.spacing_mut().item_spacing = vec2(8., 6.);
             ui.spacing_mut().interact_size.y = 26.;
             ui.add_enabled_ui(!running, |ui| {
@@ -17,7 +24,7 @@ impl App {
             });
             let width = ui.available_width();
             let left = ((width - 12.) * 1.3 / 2.3).round();
-            let before = self.config.settings.clone();
+            let before = (!running).then(|| self.config.settings.clone());
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 12.;
                 ui.vertical(|ui| {
@@ -35,9 +42,14 @@ impl App {
                     ui.add_enabled_ui(!running, |ui| {
                         let s = &mut self.config.settings;
                         switches(ui, s, self.available);
-                        s.edited(&before);
+                        if let Some(before) = &before {
+                            s.edited(before);
+                        }
                         self.settings_buttons(ui);
                     });
+                    if matches!(status, Status::Ask { .. }) {
+                        return;
+                    }
                     ui.add_space(5.);
                     let title = if running { "Cancel" } else { "Start" };
                     let button = Button::new(RichText::new(title).size(16.).color(Color32::WHITE))
@@ -50,11 +62,11 @@ impl App {
                         }
                     }
                     self.clear_stale_hint();
-                    self.status_line(ui, status);
+                    self.status_line(ui, &status);
                 });
             });
         });
-        self.ask(ui.ctx());
+        self.ask(ui.ctx(), &status);
     }
 
     fn settings_buttons(&mut self, ui: &mut Ui) {
@@ -85,7 +97,7 @@ impl App {
         });
     }
 
-    fn status_line(&self, ui: &mut Ui, status: Status) {
+    fn status_line(&mut self, ui: &mut Ui, status: &Status) {
         if let Some(message) = self.message.as_deref().or_else(|| self.mods_error()) {
             ui.colored_label(ui.visuals().error_fg_color, message);
             return;
@@ -96,12 +108,18 @@ impl App {
             }
             Status::Running { phase, done, total } => {
                 ui.label(format!("{phase}   {done} / {total}"));
-                ui.add(egui::ProgressBar::new(done as f32 / total.max(1) as f32));
-                ui.ctx()
-                    .request_repaint_after(std::time::Duration::from_millis(100));
+                ui.add(egui::ProgressBar::new(
+                    *done as f32 / (*total).max(1) as f32,
+                ));
             }
-            Status::Done(text) | Status::Ask { text, .. } => {
-                ui.label(text);
+            Status::Ask { .. } => {}
+            Status::Done(text) => {
+                ui.horizontal_top(|ui| {
+                    if ui.button("Open report").clicked() {
+                        self.message = (self.opener)("mippr-report.txt").err();
+                    }
+                    ui.add(egui::Label::new(text).wrap());
+                });
             }
             Status::Failed(text) => {
                 ui.colored_label(ui.visuals().error_fg_color, text);

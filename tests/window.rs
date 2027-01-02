@@ -19,11 +19,7 @@ use mipprs::settings::{
 };
 use mipprs::window::{look, App, Available, Runner, Screen, Status};
 
-const ALL: Available = Available {
-    compress: true,
-    fill: true,
-    bake: true,
-};
+const ALL: Available = Available::ALL;
 const COMPRESS: &str = "Make mipmaps and compress textures";
 const BAKE: &str = "Bake normals into roughness";
 const PBR: &str = "Include True PBR textures";
@@ -35,7 +31,9 @@ struct Calls {
     started: Vec<Settings>,
     start_error: Option<String>,
     cancelled: usize,
-    opened: usize,
+    opened: Vec<String>,
+    status: Option<Status>,
+    answers: Vec<usize>,
 }
 
 #[derive(Default, Clone)]
@@ -54,11 +52,17 @@ impl Runner for Fake {
         self.0.borrow_mut().cancelled += 1;
     }
 
-    fn answer(&mut self, _: usize) {}
+    fn answer(&mut self, index: usize) {
+        let mut calls = self.0.borrow_mut();
+        calls.answers.push(index);
+        calls.status = None;
+    }
 
     fn status(&self) -> Status {
         let calls = self.0.borrow();
-        if calls.started.len() > calls.cancelled {
+        if let Some(status) = &calls.status {
+            status.clone()
+        } else if calls.started.len() > calls.cancelled {
             Status::Running {
                 phase: "Scanning".into(),
                 done: 3,
@@ -92,8 +96,8 @@ impl Trial {
         let config = Config::load(&self.path).unwrap();
         let mut app = App::new(config, available, Box::new(self.fake.clone()));
         let calls = self.fake.0.clone();
-        app.set_opener(move || {
-            calls.borrow_mut().opened += 1;
+        app.set_opener(move |file| {
+            calls.borrow_mut().opened.push(file.to_owned());
             Ok(())
         });
         app
@@ -361,10 +365,13 @@ fn start_says_what_is_missing() {
 }
 
 #[test]
-fn running_disables_all_but_cancel() {
+fn cancel_works_while_running() {
     let trial = Trial::new();
     let mut h = window(trial.ready());
     click(&mut h, "Start");
+    trial.fake.0.borrow_mut().status = Some(question());
+    h.run();
+    click(&mut h, "Keep");
     h.get_by_label_contains("Scanning");
     h.get_by_label_contains("3 / 7");
     for name in [
@@ -389,6 +396,161 @@ fn running_disables_all_but_cancel() {
     click(&mut h, "Cancel");
     assert_eq!(trial.fake.0.borrow().cancelled, 1);
     h.get_by_label("Start");
+}
+
+fn question() -> Status {
+    Status::Ask {
+        text: "Keep the mipmaps too?".into(),
+        answers: vec!["Keep".into(), "Remove".into(), "Cancel".into()],
+    }
+}
+
+#[test]
+fn a_question_is_shown_and_answered() {
+    let trial = Trial::new();
+    let mut h = window(trial.ready());
+    click(&mut h, "Start");
+    for (i, expected) in [1, 0, 2, 2].into_iter().enumerate() {
+        trial.fake.0.borrow_mut().status = Some(question());
+        h.run();
+        h.get_by_label("Keep the mipmaps too?");
+        h.get_by_label("Cancel");
+        match i {
+            0 => click(&mut h, "Remove"),
+            1 => {
+                tab_to(&mut h, "Keep");
+                press(&mut h, Key::Enter);
+            }
+            2 => press(&mut h, Key::Escape),
+            _ => click(&mut h, "Close"),
+        }
+        assert_eq!(trial.fake.0.borrow().answers[i..], [expected]);
+        assert!(h.query_by_label("Keep the mipmaps too?").is_none());
+    }
+    trial.fake.0.borrow_mut().status = Some(Status::Ask {
+        text: "Write them now?".into(),
+        answers: vec!["Write".into(), "Cancel".into()],
+    });
+    h.run();
+    press(&mut h, Key::Escape);
+    assert_eq!(trial.fake.0.borrow().answers, [1, 0, 2, 2, 1]);
+}
+
+#[test]
+fn all_parts_are_shown() {
+    let trial = Trial::new();
+    let h = window(trial.app(Available::ALL));
+    checked(&h, BAKE, true);
+    checked(&h, "Fill colour behind transparency", true);
+    checked(&h, "Compress uncompressed textures", false);
+    let mut h = rules(trial.app(Available::ALL));
+    for name in ["All types bake", "All types fill", "All types use"] {
+        h.get_by_label(name);
+    }
+    trial.fake.0.borrow_mut().status = Some(question());
+    h.run();
+    assert!(h.get_by_label("+ New rule").accesskit_node().is_disabled());
+}
+
+#[test]
+fn closing_during_a_run_asks_and_waits() {
+    for asking in [false, true] {
+        let trial = Trial::new();
+        let mut h = window(trial.ready());
+        click(&mut h, "Start");
+        trial.fake.0.borrow_mut().status = Some(if asking {
+            question()
+        } else {
+            Status::Running {
+                phase: "Writing textures".into(),
+                done: 2,
+                total: 8,
+            }
+        });
+        h.run();
+        assert!(!h.state_mut().close_requested());
+        h.run();
+        h.get_by_label("MippRs is still working. Stop after the textures in work?");
+        answer(&mut h, "Go on", false);
+        assert_eq!(trial.fake.0.borrow().cancelled, 0);
+        assert!(trial.fake.0.borrow().answers.is_empty());
+        if asking {
+            h.get_by_label("Keep the mipmaps too?");
+        }
+        assert!(!h.state_mut().close_requested());
+        h.run();
+        answer(&mut h, "Stop and close", false);
+        assert!(!h.state_mut().close_requested());
+        h.run();
+        assert!(h.query_by_label("Stop and close").is_none());
+        if asking {
+            assert_eq!(trial.fake.0.borrow().answers, [2]);
+        } else {
+            assert_eq!(trial.fake.0.borrow().cancelled, 1);
+        }
+        trial.fake.0.borrow_mut().status = Some(Status::Done("Cancelled.".into()));
+        h.step();
+        assert!(h.output().viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .contains(&egui::ViewportCommand::Close));
+        assert!(h.state_mut().close_requested());
+    }
+}
+
+#[test]
+fn dropping_the_worker_releases_the_run_lock_before_returning() {
+    use mipprs::run::{Host, Worker};
+
+    let trial = Trial::new();
+    let mut settings = trial.ready().config.settings;
+    settings.advanced.threads = 1;
+    fs::write(
+        settings.instance.join("ModOrganizer.ini"),
+        format!(
+            "[General]\ngamePath={}\n",
+            trial.dir.path().join("Game").display()
+        ),
+    )
+    .unwrap();
+    let mut worker = Worker::new(Host {
+        data: trial.dir.path().into(),
+        report: trial.dir.path().join("mippr-report.txt"),
+        free_space: |_| Some(u64::MAX),
+        processes: || vec!["pgpatcher.exe".into()],
+    });
+    worker.start(&settings).unwrap();
+    loop {
+        match worker.status() {
+            Status::Running { phase, .. } if phase == "Waiting for PGPatcher to finish" => break,
+            Status::Running { .. } => std::thread::yield_now(),
+            status => panic!("{status:?}"),
+        }
+    }
+    let lock = trial.dir.path().join("run.lock");
+    assert!(fs::File::open(&lock).is_err());
+    drop(worker);
+    fs::File::open(lock).unwrap();
+}
+
+#[test]
+fn open_report_opens_the_report() {
+    let trial = Trial::new();
+    let mut h = window(trial.ready());
+    assert!(h.query_by_label("Open report").is_none());
+    click(&mut h, "mippr.toml");
+    click(&mut h, "Start");
+    assert!(h.query_by_label("Open report").is_none());
+    let text = "412 textures changed, 3.1 GB. 7 need a look, see mippr-report.txt. Enable MippRs_Output in Mod Organizer and put it last.";
+    trial.fake.0.borrow_mut().status = Some(Status::Done(text.into()));
+    h.run();
+    assert!(h.get_by_label(text).rect().right() <= 760.);
+    fs::write(&trial.path, "# outside edit").unwrap();
+    click(&mut h, "Open report");
+    assert_eq!(
+        trial.fake.0.borrow().opened,
+        ["mippr.toml", "mippr-report.txt"]
+    );
+    assert_eq!(fs::read_to_string(&trial.path).unwrap(), "# outside edit");
 }
 
 fn answer(h: &mut Window, button: &str, closes: bool) {
@@ -425,7 +587,7 @@ fn an_outside_edit_is_asked_about() {
             }
             h.get_by_label("mippr.toml was changed outside the app.");
             assert!(trial.fake.0.borrow().started.is_empty());
-            assert_eq!(trial.fake.0.borrow().opened, 0);
+            assert!(trial.fake.0.borrow().opened.is_empty());
             assert_eq!(
                 Config::load(&trial.path).unwrap().settings.profile,
                 "Outside"
@@ -447,7 +609,7 @@ fn an_outside_edit_is_asked_about() {
             );
             let calls = trial.fake.0.borrow();
             assert_eq!(calls.started.len(), usize::from(action == "Start" && !load));
-            assert_eq!(calls.opened, usize::from(action == "mippr.toml"));
+            assert_eq!(calls.opened.len(), usize::from(action == "mippr.toml"));
             if action == "Close" {
                 assert!(h.state_mut().close_requested());
             }

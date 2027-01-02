@@ -105,18 +105,26 @@ impl Control {
 pub struct Worker {
     host: Host,
     control: Arc<Control>,
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 impl Worker {
     pub fn new(host: Host) -> Self {
         Self {
             host,
             control: Arc::new(Control::new()),
+            thread: None,
+        }
+    }
+    fn join(&mut self) {
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
         }
     }
 }
 impl Drop for Worker {
     fn drop(&mut self) {
         self.cancel();
+        self.join();
     }
 }
 impl Runner for Worker {
@@ -124,12 +132,13 @@ impl Runner for Worker {
         if matches!(self.status(), Status::Running { .. } | Status::Ask { .. }) {
             return Err("MippRs is already working.".into());
         }
+        self.join();
         let control = Arc::new(Control::new());
         control.phase("Reading your mods", 0, 0);
         let host = self.host.clone();
         let mut settings = s.clone();
         let run = control.clone();
-        std::thread::Builder::new()
+        let thread = std::thread::Builder::new()
             .spawn(move || {
                 let result = guarded(
                     || execute(&host, &run, &mut settings),
@@ -143,6 +152,7 @@ impl Runner for Worker {
                 run.state.lock().unwrap().0 = status;
             })
             .map_err(|e| e.to_string())?;
+        self.thread = Some(thread);
         self.control = control;
         Ok(())
     }

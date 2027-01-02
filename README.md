@@ -1,16 +1,29 @@
 # MippRs
 
-MippRs is a Windows app for making mipmaps and resizing textures in Skyrim SE and AE mods.
-You can set up your folders and rules now. **This version cannot change textures yet.**
+MippRs is a Windows app for Skyrim SE and AE mods in Mod Organizer 2 (MO2).
+It reads your profile, including textures in BSA archives, and makes missing mipmaps by default.
+It can also rebuild mipmaps, shrink textures and compress uncompressed ones.
+It writes changed textures to one output mod and leaves the originals alone.
 
-Run `mipprs.exe` on its own, outside Mod Organizer 2. Choose the folder with
-`ModOrganizer.ini` and pick a profile. MippRs saves your settings in `mippr.toml` beside the program.
+1. Run PGPatcher and your other texture tools first. Enable their output in MO2.
+2. Start `mipprs.exe` on its own, outside MO2. Choose the folder with
+   `ModOrganizer.ini` and pick a profile. Use a separate output folder for each profile.
+3. Choose a preset and press **Start**. **Cancel** finishes the textures already in work.
+   Press **Start** again to continue. **Open report** shows what changed and what was skipped.
+4. Enable the output mod (normally `MippRs_Output`) and put it last in MO2's left pane.
+
+To go back, disable or delete the output mod.
+
+MippRs saves `mippr.toml` and `mippr-report.txt` beside the program.
+Set `summary_first = true` in `mippr.toml` to see the plan before writing.
+You cannot yet untick individual textures in the summary. Use a single-texture rule instead.
+MippRs cannot yet make new mipmaps for cubemaps or complex grass.
 
 Under **Mips**, choose **Fast**, **Default** or **Max** for encoding quality.
 *Make mipmaps* starts at Fast. Resize presets keep your choice because dropping mips needs no encoding.
 
 The Rust library re-exports Tessalith’s DDS mip tools at `fdecb5a11`.
 Resize a texture, add missing mips or rebuild everything below the top mip.
-Every edit preserves kept mips byte for byte. DXT3 stays DXT3.
+Kept mips stay byte for byte unless you compress the texture. DXT3 stays DXT3.
 
 See [alpha handling and examples](docs/backend.md).

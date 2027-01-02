@@ -1,7 +1,7 @@
 use eframe::egui::{self, vec2, Button, RichText, Ui};
 
 use super::main_ui::{combo, group, max_text, maxes, type_tip, MINS};
-use super::{App, Available, Status};
+use super::{App, Available};
 use crate::rules::check_path;
 use crate::settings::{Kind, Line, Match, Max, Rule, RuleMips, Settings, Type};
 
@@ -19,7 +19,7 @@ impl App {
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(6., 5.);
             ui.spacing_mut().interact_size.y = 26.;
-            if matches!(self.runner.status(), Status::Running { .. }) {
+            if self.runner.status().running() {
                 ui.disable();
             }
             let parts = if self.available.compress {

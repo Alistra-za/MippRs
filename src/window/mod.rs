@@ -27,6 +27,12 @@ pub enum Status {
     Failed(String),
 }
 
+impl Status {
+    fn running(&self) -> bool {
+        matches!(self, Self::Running { .. } | Self::Ask { .. })
+    }
+}
+
 pub trait Runner {
     fn start(&mut self, s: &Settings) -> Result<(), String>;
     fn cancel(&mut self);
@@ -41,6 +47,16 @@ pub struct Available {
     pub bake: bool,
 }
 
+impl Available {
+    pub const ALL: Self = Self {
+        compress: true,
+        fill: true,
+        bake: true,
+    };
+}
+
+type Opener = dyn FnMut(&str) -> Result<(), String>;
+
 pub struct App {
     pub config: Config,
     pub profiles: Vec<String>,
@@ -53,7 +69,7 @@ pub struct App {
     invalid_settings: Option<Box<Settings>>,
     available: Available,
     runner: Box<dyn Runner>,
-    opener: Box<dyn FnMut() -> Result<(), String>>,
+    opener: Box<Opener>,
     question: Option<Question>,
     close_ready: bool,
 }
@@ -70,6 +86,8 @@ enum AfterSave {
 enum Question {
     Changed(AfterSave),
     CloseWithoutSaving,
+    StopAndClose,
+    Stopping,
 }
 
 impl App {
@@ -86,7 +104,7 @@ impl App {
             invalid_settings: None,
             available,
             runner,
-            opener: Box::new(|| Ok(())),
+            opener: Box::new(|_| Ok(())),
             question: None,
             close_ready: false,
         };
@@ -141,7 +159,7 @@ impl App {
         .then_some("This profile was not found.")
     }
 
-    pub fn set_opener(&mut self, opener: impl FnMut() -> Result<(), String> + 'static) {
+    pub fn set_opener(&mut self, opener: impl FnMut(&str) -> Result<(), String> + 'static) {
         self.opener = Box::new(opener);
     }
 
@@ -187,7 +205,11 @@ impl App {
 
     pub fn close_requested(&mut self) -> bool {
         if !self.close_ready && self.question.is_none() {
-            self.save_for(AfterSave::Close);
+            if self.runner.status().running() {
+                self.question = Some(Question::StopAndClose);
+            } else {
+                self.save_for(AfterSave::Close);
+            }
         }
         self.close_ready
     }
@@ -211,58 +233,121 @@ impl App {
             }
             Ok(()) => match action {
                 AfterSave::Start => self.message = self.runner.start(&self.config.settings).err(),
-                AfterSave::Open => self.message = (self.opener)().err(),
+                AfterSave::Open => self.message = (self.opener)("mippr.toml").err(),
                 AfterSave::Close => self.close_ready = true,
                 AfterSave::Nothing => {}
             },
         }
     }
 
-    fn ask(&mut self, ctx: &egui::Context) {
-        let Some(question) = self.question else {
-            return;
-        };
-        egui::Modal::new(egui::Id::unique("save")).show(ctx, |ui| match question {
-            Question::Changed(action) => {
-                ui.label(ConfigError::ChangedOutside.to_string());
-                ui.horizontal(|ui| {
-                    if ui.button("Load the file").clicked() {
-                        let result = self.config.reload();
-                        if result.is_ok() {
-                            self.selected = 0;
-                            self.refresh_profiles();
-                        }
-                        let next = match action {
-                            AfterSave::Start => AfterSave::Nothing,
-                            other => other,
-                        };
-                        self.finish_save(next, result);
+    fn ask(&mut self, ctx: &egui::Context, status: &Status) {
+        match self.question {
+            None => {
+                if let Status::Ask { text, answers } = status {
+                    if let Some(index) = prompt(ctx, text, answers) {
+                        self.runner.answer(index);
                     }
-                    if ui.button("Keep what the window shows").clicked() {
-                        let result = self.config.save_anyway();
-                        self.finish_save(action, result);
-                    }
-                });
-            }
-            Question::CloseWithoutSaving => {
-                if let Some(message) = &self.message {
-                    ui.label(message);
                 }
-                ui.horizontal(|ui| {
-                    if ui.button("Close without saving").clicked() {
-                        self.question = None;
-                        self.close_ready = true;
-                    }
-                    if ui.button("Go back").clicked() {
-                        self.question = None;
-                    }
+                return;
+            }
+            Some(Question::StopAndClose) => {
+                let Some(choice) = prompt(
+                    ctx,
+                    "MippRs is still working. Stop after the textures in work?",
+                    &["Stop and close", "Go on"],
+                ) else {
+                    return;
+                };
+                if choice != 0 {
+                    self.question = None;
+                    return;
+                }
+                match status {
+                    Status::Ask { answers, .. } => self.runner.answer(answers.len() - 1),
+                    Status::Running { .. } => self.runner.cancel(),
+                    _ => {}
+                }
+                self.question = Some(Question::Stopping);
+                ctx.request_repaint();
+            }
+            Some(Question::Stopping) => {
+                if !status.running() {
+                    self.save_for(AfterSave::Close);
+                    ctx.request_repaint();
+                }
+            }
+            Some(Question::Changed(action)) => {
+                egui::Modal::new(egui::Id::unique("save")).show(ctx, |ui| {
+                    ui.label(ConfigError::ChangedOutside.to_string());
+                    ui.horizontal(|ui| {
+                        if ui.button("Load the file").clicked() {
+                            let result = self.config.reload();
+                            if result.is_ok() {
+                                self.selected = 0;
+                                self.refresh_profiles();
+                            }
+                            let next = match action {
+                                AfterSave::Start => AfterSave::Nothing,
+                                other => other,
+                            };
+                            self.finish_save(next, result);
+                        }
+                        if ui.button("Keep what the window shows").clicked() {
+                            let result = self.config.save_anyway();
+                            self.finish_save(action, result);
+                        }
+                    });
                 });
             }
-        });
+            Some(Question::CloseWithoutSaving) => {
+                egui::Modal::new(egui::Id::unique("close")).show(ctx, |ui| {
+                    if let Some(message) = &self.message {
+                        ui.label(message);
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.button("Close without saving").clicked() {
+                            self.question = None;
+                            self.close_ready = true;
+                        }
+                        if ui.button("Go back").clicked() {
+                            self.question = None;
+                        }
+                    });
+                });
+            }
+        }
         if self.close_ready {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
+}
+
+fn prompt(ctx: &egui::Context, text: &str, answers: &[impl AsRef<str>]) -> Option<usize> {
+    let last = answers.len().checked_sub(1)?;
+    let mut choice = None;
+    egui::Modal::new(egui::Id::unique("question").with(text)).show(ctx, |ui| {
+        ui.set_width(380.);
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(340.);
+                ui.label(text);
+            });
+            if ui.button("×").accessible_name("Close").clicked() {
+                choice = Some(last);
+            }
+        });
+        ui.horizontal(|ui| {
+            for (i, answer) in answers.iter().enumerate() {
+                if ui.button(answer.as_ref()).clicked() {
+                    choice = Some(i);
+                }
+            }
+        });
+    });
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        return Some(last);
+    }
+    choice
 }
 
 pub enum Screen {
