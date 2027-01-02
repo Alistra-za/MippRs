@@ -262,6 +262,7 @@ pub struct Line {
     pub bake_off: bool,
     pub fill_off: bool,
     pub compress: Option<bool>,
+    pub optimise: Option<bool>,
 }
 
 impl Line {
@@ -287,6 +288,7 @@ impl Line {
             bake_off: self.bake_off || d.bake_off,
             fill_off: self.fill_off || d.fill_off,
             compress: self.compress.or(d.compress),
+            optimise: self.optimise.or(d.optimise),
         }
     }
 }
@@ -362,6 +364,7 @@ pub struct Settings {
     pub bake: bool,
     pub fill: bool,
     pub compress: bool,
+    pub optimise: bool,
     pub rules: Vec<Rule>,
     pub advanced: Advanced,
 }
@@ -407,6 +410,7 @@ impl Default for Settings {
             bake: true,
             fill: true,
             compress: false,
+            optimise: false,
             rules: built_in_rules(),
             advanced: Advanced {
                 summary_first: false,
@@ -422,6 +426,9 @@ impl Default for Settings {
 impl Settings {
     pub fn apply(&mut self, p: Preset) {
         self.preset = p;
+        if p != Preset::Custom {
+            self.optimise = false;
+        }
         if let Some(quality) = p.quality() {
             self.quality = quality;
         }
@@ -453,6 +460,7 @@ impl Settings {
             || self.bake != before.bake
             || self.fill != before.fill
             || self.compress != before.compress
+            || self.optimise != before.optimise
         {
             self.preset = Preset::Custom;
         }
@@ -530,6 +538,7 @@ pub fn built_in_rules() -> Vec<Rule> {
                 max: Some(Max::NoLimit),
                 mips: Some(false),
                 compress: Some(false),
+                optimise: Some(false),
                 ..Line::default()
             }],
         ),

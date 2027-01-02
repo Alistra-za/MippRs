@@ -14,7 +14,7 @@ use std::sync::{
 use texcore::dds::{
     read_dds_header, write_atomic, DdsError, DdsFile, DdsPixelFormat, DDS_HEADER_MAX,
 };
-use texcore::decode::decode_level_rgba;
+use texcore::decode::{decode_level, decode_level_rgba, Decoded};
 use texcore::image::code8;
 use texcore::mip_edit::check_shape;
 use vfs::bsa::Bsa;
@@ -41,6 +41,72 @@ pub struct Head {
     pub mips_possible: bool,
     pub complex: bool,
     pub grass: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grey: Option<bool>,
+}
+
+impl Head {
+    pub fn can_optimise(&self) -> bool {
+        !self.cube
+            && !self.complex
+            && matches!(
+                self.format.as_str(),
+                "Bc7 { srgb: false }"
+                    | "Bc3 { srgb: false }"
+                    | "Bc2 { srgb: false }"
+                    | "Rgba8 { srgb: false }"
+                    | "Bgra8 { srgb: false }"
+                    | "Bgrx8"
+                    | "Rgb8"
+            )
+    }
+}
+
+fn strip_rows(w: u32) -> u32 {
+    (65536 / w).max(4).next_multiple_of(4)
+}
+
+pub(crate) fn strip_bytes((w, h): (u32, u32)) -> u64 {
+    // The decoder can hold two RGBA buffers at once.
+    u64::from(w) * u64::from(h.min(strip_rows(w))) * 8
+}
+
+pub(crate) fn strips<'a>(
+    bytes: &'a [u8],
+    dds: &DdsFile,
+    level: usize,
+) -> impl Iterator<Item = Result<Vec<[u8; 4]>, String>> + 'a {
+    let (w, h, ref range) = dds.levels[level];
+    let data = &bytes[dds.payload_offset()..][range.clone()];
+    let format = dds.format;
+    // Whole block rows keep BC decoding independent between strips.
+    let rows = strip_rows(w);
+    let size = format.level_size(w, rows.min(h));
+    data.chunks(size)
+        .zip((0..h).step_by(rows as usize))
+        .map(move |(strip, y)| {
+            match decode_level(format, w, rows.min(h - y), strip).map_err(|e| e.to_string())? {
+                Decoded::Ldr(pixels) => Ok(pixels),
+                Decoded::Hdr(_) => Err("Expected an 8-bit texture.".into()),
+            }
+        })
+}
+
+pub fn plain_grey(bytes: &[u8]) -> Result<bool, String> {
+    let dds = read_dds_header(bytes, bytes.len() as u64).map_err(|e| e.to_string())?;
+    let mut allowance = u64::from(dds.width) * u64::from(dds.height) / 1000;
+    for strip in strips(bytes, &dds, 0) {
+        for [r, g, b, a] in strip? {
+            let range = r.max(g).max(b) - r.min(g).min(b);
+            if a < 250 || range > 24 || (range > 8 && allowance == 0) {
+                return Ok(false);
+            }
+            if range > 8 {
+                allowance -= 1;
+            }
+        }
+    }
+    Ok(true)
 }
 
 pub(crate) fn source_path<'a>(place: &'a Place, path: &str) -> Cow<'a, Path> {
@@ -158,7 +224,7 @@ fn complex_material(
     }
     // With no stored mips this can be the whole texture. Decode in strips aligned to blocks.
     let mut sums = [0u64; 4];
-    let rows = (65536 / w).max(4).next_multiple_of(4);
+    let rows = strip_rows(w);
     let mut buffer = Vec::new();
     for y in (0..h).step_by(rows as usize) {
         let height = rows.min(h - y);
@@ -232,6 +298,7 @@ fn inspect(bytes: &[u8], len: u64, probe: Probe, file: Option<fs::File>) -> Resu
             },
             complex,
             grass,
+            grey: None,
         })
     })
     .map_err(|_| "Could not read the texture.")?
@@ -399,6 +466,12 @@ impl Heads {
             paths.insert(path.to_owned(), entry);
         }
         Ok(head)
+    }
+
+    pub(crate) fn remember_grey(&self, place: &Place, path: &str, probe: Probe, grey: bool) {
+        let mut cache = self.cache.write().unwrap();
+        let paths = &mut cache.roots.get_mut(&place.root).unwrap()[Cache::probe_index(probe)];
+        paths.get_mut(path).unwrap().head.grey = Some(grey);
     }
 
     pub fn save(&self) -> io::Result<()> {

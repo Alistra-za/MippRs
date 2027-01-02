@@ -1041,3 +1041,71 @@ fn conflicting_uses_of_one_type_allow_only_stored_sizes() {
     assert_eq!(e.mips, None);
     assert_eq!(e.skips, [Skip::SeveralTypes]);
 }
+
+#[test]
+fn optimise_needs_every_type_and_uses_the_final_size() {
+    let mut s = Settings {
+        mips: false,
+        compress: true,
+        ..Settings::default()
+    };
+    let mut f = Fact {
+        types: [Shine, Parallax].into(),
+        red_only: true,
+        grey: Some(true),
+        compressible: true,
+        ..texture(Parallax, 128)
+    };
+    let all = s.rules.last_mut().unwrap();
+    all.lines[0].optimise = Some(true);
+    let mut r = rule(Match::Texture(f.path.clone()));
+    r.lines[0].ty = Some(Shine);
+    r.lines[0].optimise = Some(false);
+    s.rules.insert(0, r);
+    let e = edit(&s, &f);
+    assert!(e.compress && !e.optimise);
+    s.rules[0].lines[0].optimise = None;
+    let e = edit(&s, &f);
+    assert!(e.optimise && !e.compress && e.changes());
+    s.compress = false;
+    f.red_only = false;
+    assert!(!edit(&s, &f).changes());
+    f.red_only = true;
+    f.grey = Some(false);
+    assert_eq!(edit(&s, &f).skips, [Skip::NotGrey]);
+    f.grey = Some(true);
+    f.levels = chain((128, 128));
+    s.resize = true;
+    for ty in [Parallax, Shine] {
+        s.sizes.insert(
+            ty,
+            Sizes {
+                max: HalfOwn,
+                min: 64,
+            },
+        );
+    }
+    let e = edit(&s, &f);
+    assert_eq!(e.to, Some((64, 64)));
+    assert!(!e.optimise && e.skips == [Skip::CompressTooSmall]);
+    f.levels = chain((136, 132));
+    assert_eq!(edit(&s, &f).skips, [Skip::CompressSides]);
+}
+
+#[test]
+fn optimise_makes_mips_on_r8_even_when_the_source_cannot_make_them() {
+    let s = Settings {
+        optimise: true,
+        ..Settings::default()
+    };
+    let mut f = Fact {
+        red_only: true,
+        grey: Some(true),
+        mips_possible: false,
+        ..texture(Parallax, 128)
+    };
+    let e = edit(&s, &f);
+    assert!(e.optimise && e.mips.is_some() && e.skips.is_empty());
+    f.levels = vec![(64, 64)];
+    assert!(!edit(&s, &f).changes());
+}

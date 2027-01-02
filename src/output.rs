@@ -34,6 +34,8 @@ pub struct Entry {
     pub mips: bool,
     pub resized: bool,
     pub compressed: bool,
+    #[serde(default)]
+    pub optimised: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]

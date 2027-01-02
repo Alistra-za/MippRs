@@ -39,7 +39,7 @@ impl App {
                 });
                 ui.vertical(|ui| {
                     ui.set_width(width - left - 12.);
-                    ui.spacing_mut().item_spacing.x = 8.;
+                    ui.spacing_mut().item_spacing = vec2(8., 4.);
                     ui.add_enabled_ui(!running, |ui| {
                         let s = &mut self.config.settings;
                         switches(ui, s, self.available);
@@ -506,6 +506,8 @@ fn switches(ui: &mut Ui, s: &mut Settings, available: Available) {
         group(ui, "Compression", |ui| {
             ui.checkbox(&mut s.compress, "Compress uncompressed textures")
                 .on_hover_text("Save space by compressing textures that are still uncompressed.");
+            ui.checkbox(&mut s.optimise, "Optimise grey maps (BC4)")
+                .on_hover_text("Parallax, environment masks and specular maps that are only grey take half the space as BC4. Other maps stay as they are.");
         });
     }
 }

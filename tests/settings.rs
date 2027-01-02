@@ -9,7 +9,7 @@ fn presets_match_the_table() {
     assert_eq!(defaults.preset, MakeMipmaps);
     assert_eq!(defaults.quality, Quality::Fast);
     assert!(defaults.pbr && defaults.complex && defaults.bake && defaults.fill);
-    assert!(defaults.mips && !defaults.resize && !defaults.compress);
+    assert!(defaults.mips && !defaults.resize && !defaults.compress && !defaults.optimise);
     assert_eq!(defaults.mip_mode, MipMode::Add);
     assert!(defaults.instance.as_os_str().is_empty() && defaults.output.as_os_str().is_empty());
     assert!(defaults.profile.is_empty());
@@ -38,7 +38,9 @@ fn presets_match_the_table() {
         (MakeMipmaps, (true, false, false), Quality::Fast),
     ] {
         s.quality = Quality::Max;
+        s.optimise = true;
         s.apply(preset);
+        assert!(!s.optimise);
         assert_eq!(s.preset, preset);
         assert_eq!(s.quality, quality);
         assert_eq!((s.mips, s.compress, s.resize), flags);
@@ -145,12 +147,13 @@ fn only_mips_compress_and_resize_make_it_custom() {
     s.edited(&before);
     assert_eq!(s.preset, MakeMipmaps);
 
-    let changes: [fn(&mut Settings); 7] = [
+    let changes: [fn(&mut Settings); 8] = [
         |s| s.fill = false,
         |s| s.bake = false,
         |s| s.mips = false,
         |s| s.mip_mode = MipMode::Rebuild,
         |s| s.compress = true,
+        |s| s.optimise = true,
         |s| s.resize = true,
         |s| s.sizes.get_mut(&Normal).unwrap().min = 512,
     ];
@@ -276,6 +279,7 @@ fn restore_built_in_keeps_own_rules() {
             max: Some(Max::NoLimit),
             mips: Some(false),
             compress: Some(false),
+            optimise: Some(false),
             ..Line::default()
         }]
     );

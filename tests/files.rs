@@ -472,3 +472,49 @@ fn a_damaged_cache_is_ignored() {
     heads.save().unwrap();
     serde_json::from_slice::<serde_json::Value>(&fs::read(cache).unwrap()).unwrap();
 }
+
+#[test]
+fn grey_candidates_are_flat_linear_colour_formats() {
+    use Format::*;
+    let candidate = |bytes: &[u8]| head(bytes, Probe::None).unwrap().can_optimise();
+    for format in [Bc1, Bc4, Bc5, Bc7, R8, Rg8, L16, Rgba16f] {
+        assert!(!candidate(&texture(format)), "{format:?}");
+    }
+    for format in [Bc3, Rgb8, Rgba8] {
+        assert!(candidate(&texture(format)));
+    }
+    let mut bc2 = texture(Bc3);
+    bc2[84..88].copy_from_slice(b"DXT3");
+    assert!(candidate(&bc2));
+    let mut bc7 = texture(Bc7);
+    bc7[128] = 98;
+    assert!(candidate(&bc7));
+    let cube = dds_bytes_cube(&desc(Rgba8, 4, 4), &vec![vec![0; 64]; 6]).unwrap();
+    assert!(!candidate(&cube));
+}
+
+#[test]
+fn grey_counts_only_top_level_noise_and_never_relaxes_alpha() {
+    let check = |count: usize, odd, n| {
+        let mut pixels = vec![[100, 108, 102, 250]; count];
+        pixels[count - n..].fill(odd);
+        let bytes = dds_bytes(
+            &desc(Format::Rgba8, count as u32, 1),
+            &[pixels.concat(), vec![0; count / 2 * 4]],
+        )
+        .unwrap();
+        mipprs::files::plain_grey(&bytes).unwrap()
+    };
+    assert!(check(1000, [99, 123, 110, 250], 1));
+    assert!(!check(999, [99, 108, 103, 255], 1));
+    assert!(!check(2000, [99, 124, 111, 255], 1));
+    assert!(!check(2000, [99, 99, 99, 249], 1));
+    assert!(!check(2000, [99, 108, 103, 255], 3));
+    let mut pixels = vec![[99, 99, 99, 255]; 512 * 512];
+    pixels[..262].fill([99, 108, 103, 255]);
+    for (alpha, ok) in [(250, true), (249, false)] {
+        pixels.last_mut().unwrap()[3] = alpha;
+        let bytes = dds_bytes(&desc(Format::Rgba8, 512, 512), &[pixels.concat()]).unwrap();
+        assert_eq!(mipprs::files::plain_grey(&bytes).unwrap(), ok);
+    }
+}

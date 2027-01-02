@@ -368,6 +368,8 @@ fn records_name_and_type() {
         record("b", "RACE", "MODL", 11),
     ]);
     let fs = s.collect(&[]);
+    assert!(fs[4].fact.red_only);
+    assert!(!fs[2].fact.red_only);
     for (i, (ty, make)) in [
         (Colour, Some(M::Colour)),
         (Normal, Some(M::ModelSpace)),
@@ -984,4 +986,51 @@ fn a_record_without_a_slot_uses_only_known_suffixes() {
         s.records.push(record(&path, "MATO", "DNAM", 1));
         check(&s.collect(&[])[0], ty, make, probe);
     }
+}
+
+#[test]
+fn every_use_must_read_only_red() {
+    let pbr = 1 << 23;
+    let model = 1 << 12;
+    let mask = lighting("x.dds", 5);
+    for (slot, ty, first, second, red) in [
+        (3, 3, 0, 0, true),
+        (3, 7, 0, 0, true),
+        (3, 0, 0, pbr, true),
+        (3, 3, 0, pbr | 1 << 25, false),
+        (3, 11, 0, pbr | 3 << 24, true),
+        (3, 4, 0, 0, false),
+        (3, 0, 0, 0, false),
+        (5, 0, 0, 0, true),
+        (5, 0, 0, pbr, false),
+        (7, 5, model, 0, true),
+        (7, 6, model, 0, false),
+        (7, 0, 0, 1 << 27, false),
+        (7, 5, model, pbr, false),
+        (2, 0, 0, 0, false),
+        (0, 0, 0, 0, false),
+    ] {
+        let u = TextureUse {
+            slot,
+            shader_type: Some(ty),
+            slsf1: Some(first),
+            slsf2: Some(second),
+            ..mask.clone()
+        };
+        for uses in [
+            vec![u.clone()],
+            vec![u.clone(), mask.clone()],
+            vec![mask.clone(), u.clone()],
+        ] {
+            assert_eq!(
+                Scan::new(&["x.dds"]).collect(&uses)[0].fact.red_only,
+                red,
+                "{u:?}"
+            );
+        }
+    }
+    assert!(!single(lighting("X_RFAOS.dds", 5)).fact.red_only);
+    let mut s = Scan::new(&["x.dds"]);
+    s.records.push(record("x.dds", "RACE", "TINT", 1));
+    assert!(!s.collect(&[mask])[0].fact.red_only);
 }

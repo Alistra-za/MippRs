@@ -263,6 +263,7 @@ fn parse(text: &str) -> Result<Settings, ConfigError> {
                         ("mipmaps", "fill") => s.fill = f.boolean()?,
                         ("encoding", "quality") => quality = Some(f.choice(QUALITIES)?),
                         ("compress", "enabled") => s.compress = f.boolean()?,
+                        ("compress", "optimise") => s.optimise = f.boolean()?,
                         ("advanced", "summary_first") => s.advanced.summary_first = f.boolean()?,
                         ("advanced", "complete_at") => {
                             s.advanced.complete_at =
@@ -460,6 +461,7 @@ fn read_line(text: &str, table: &dyn TableLike) -> Result<Line, ConfigError> {
             "bake" => line.bake_off = f.off()?,
             "fill" => line.fill_off = f.off()?,
             "compress" => line.compress = Some(f.boolean()?),
+            "optimise" => line.optimise = Some(f.boolean()?),
             _ => return Err(f.unknown()),
         }
     }
@@ -625,6 +627,17 @@ fn write_settings(doc: &mut DocumentMut, s: &Settings, first: bool) {
         first || s.compress != d.compress,
     );
 
+    let mut optimise = Value::from(s.optimise);
+    optimise
+        .decor_mut()
+        .set_suffix(" # grey height, mask and specular maps to BC4");
+    set(
+        compress,
+        "optimise",
+        optimise,
+        first || s.optimise != d.optimise,
+    );
+
     let advanced = section(root, "advanced");
     let a = &s.advanced;
     let defaults = &d.advanced;
@@ -661,7 +674,7 @@ fn write_settings(doc: &mut DocumentMut, s: &Settings, first: bool) {
     if first {
         root.key_mut("preset").unwrap().leaf_decor_mut().set_prefix(
             "# MippRs settings. The window writes this file and keeps your comments.\n\
-             # In a rule line, resize, mips and compress take true or false. Use build = \"add\" or \"rebuild\".\n\
+             # In a rule line, resize, mips, compress and optimise take true or false. Use build = \"add\" or \"rebuild\".\n\
              # Leave a field out to follow All textures, then the main window.\n",
         );
         root["preset"]
@@ -834,5 +847,6 @@ fn write_lines(array: &mut Item, lines: &[Line]) {
             optional(row, key, off.then(|| Value::from(false)));
         }
         optional(row, "compress", line.compress.map(Value::from));
+        optional(row, "optimise", line.optimise.map(Value::from));
     }
 }

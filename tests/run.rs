@@ -1526,3 +1526,111 @@ fn a_bad_output_stops_a_run_that_joins_preparation() {
     assert_eq!(fs::read(g.out("mippr-record.json")).unwrap(), b"damaged");
     assert!(!g.out(A).exists());
 }
+
+#[test]
+fn optimise_checks_only_candidates_and_remembers_each_answer() {
+    let mut g = Game::new();
+    g.s.mips = false;
+    let mut grey = dds(128);
+    grey[128..].as_chunks_mut::<4>().0.fill([82, 85, 90, 255]);
+    let mut colour = grey.clone();
+    colour[128] = 0;
+    for (name, path, data) in [("a", A, &grey), ("b", B, &colour)] {
+        write(
+            g.low().join(format!("meshes/{name}.nif")),
+            mesh(&["", "", "", "", "", path]),
+        );
+        write(g.high().join(path), data);
+    }
+    let cache = || fs::read_to_string(g.host.data.join("heads.json")).unwrap();
+    g.run();
+    assert!(!cache().contains("\"grey\":"));
+    g.s.rules.last_mut().unwrap().lines.push(Line {
+        ty: Some(Type::Shine),
+        optimise: Some(true),
+        ..Line::default()
+    });
+    g.run();
+    let first = fs::read(g.out(A)).unwrap_or_else(|_| panic!("{}", g.report()));
+    assert_eq!(
+        texcore::dds::read_dds(&first).unwrap().format,
+        texcore::dds::DdsPixelFormat::Bc4
+    );
+    assert!(!g.out(B).exists());
+    assert!(g.report().contains("Optimise off, on in rules"));
+    assert!(g
+        .report()
+        .contains("Left alone: not plain grey (1)\n\nVanilla (1)\ntextures/b.dds"));
+    assert_eq!(cache().matches("\"grey\":").count(), 2);
+    let held = lock(&g.high().join(B));
+    g.run();
+    assert!(g.report().contains("Left alone: not plain grey"));
+    drop(held);
+    g.s.rules.last_mut().unwrap().lines.pop();
+    g.answer("optimised grey maps", 0);
+    assert_eq!(fs::read(g.out(A)).unwrap(), first);
+    g.answer("optimised grey maps", 1);
+    assert!(!g.out(A).exists());
+    write(g.high().join(B), &grey);
+    File::options()
+        .write(true)
+        .open(g.high().join(B))
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() + Duration::from_secs(30))
+        .unwrap();
+    g.s.optimise = true;
+    g.run();
+    assert!(g.out(B).exists(), "{}", g.report());
+}
+
+#[test]
+fn bc4_fails_before_writing_if_it_loses_too_much_detail() {
+    let mut g = Game::new();
+    g.s.optimise = true;
+    let mut noise = dds(128);
+    for (i, p) in noise[128..].as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let x = ((i % 4 + i / 128 % 4 * 4) * 17) as u8;
+        *p = [x, x, x, 255];
+    }
+    write(g.high().join(A), noise);
+    write(g.low().join("meshes/a.nif"), mesh(&["", "", "", "", "", A]));
+    g.run();
+    assert!(
+        !g.out(A).exists() && g.report().contains("30 dB"),
+        "{}",
+        g.report()
+    );
+}
+
+#[test]
+fn an_unreadable_grey_map_keeps_the_previous_result_even_after_a_cache_reset() {
+    let mut g = Game::new();
+    g.s.optimise = true;
+    g.s.mips = false;
+    let mut bytes = dds(128);
+    bytes[128..].as_chunks_mut::<4>().0.fill([70, 70, 70, 255]);
+    let path = g.high().join(A);
+    write(&path, bytes);
+    write(g.low().join("meshes/a.nif"), mesh(&["", "", "", "", "", A]));
+    g.run();
+    let first = fs::read(g.out(A)).unwrap();
+    fs::remove_file(g.host.data.join("heads.json")).unwrap();
+    let held = Mutex::new(None);
+    let mut w = Worker::trial(
+        g.host.clone(),
+        move |phase| {
+            if phase == "Checking grey maps" {
+                *held.lock().unwrap() = Some(lock(&path));
+            }
+        },
+        Box::new(|_, _, _| None),
+    );
+    w.start(&g.s).unwrap();
+    done(&w);
+    drop(w);
+    assert!(g.report().contains("Files kept"), "{}", g.report());
+    assert_eq!(fs::read(g.out(A)).unwrap(), first);
+    g.s.optimise = false;
+    g.answer("optimised grey maps", 0);
+    assert_eq!(fs::read(g.out(A)).unwrap(), first);
+}

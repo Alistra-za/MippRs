@@ -4,7 +4,7 @@ Status: approved by the owner, 2026-12-31. Mockup to click through: [2026-12-31-
 "Call" marks a choice made by the designer; everything else was decided by the owner.
 
 ## What and why
-A small Windows app for people who **use** Skyrim SE/AE mods. It makes missing mipmaps, can shrink textures, and can compress uncompressed ones, without re-encoding what it does not have to. Other tools re-encode whole textures to shrink them, or know a texture only by its file name.
+A small Windows app for people who **use** Skyrim SE/AE mods. It makes missing mipmaps, can shrink textures, compress uncompressed textures and optimise grey maps, without re-encoding what it does not have to. Other tools re-encode whole textures to shrink them, or know a texture only by its file name.
 
 Its users do not know what an RMAOS or a texture slot is. So the app never asks what a texture is: a mesh scan finds out. Making mipmaps is the main job and the default.
 
@@ -115,7 +115,7 @@ Records are used where they exist, because many mods keep their meshes in folder
 **Alpha use**, for colour mips: a blend property gives `Blend`; an alpha test gives `Cutout` with the largest threshold of the shapes, also when a shape does both; otherwise `Data`, so a mask or gloss in alpha is kept. `Opaque` is never chosen. (Call)
 
 ## The edits
-Order: make mips, then resize, then compress. Each part has its own switch. Kept mips stay byte for byte unless the texture is compressed.
+Decide sizes first. Make mips, then resize, then compress. Each part has its own switch. Kept mips stay byte for byte unless the texture is compressed or optimised.
 
 **Mips.** *Add missing* or *Rebuild all*.
 - A chain counts as complete when its smallest mip is 4 pixels or less on the long side. Stopping one or two levels early is common and harmless, and would otherwise copy thousands of files for nothing. `complete_at` in the toml. (Call)
@@ -139,6 +139,16 @@ Order: make mips, then resize, then compress. Each part has its own switch. Kept
 | L16, A8L8, float formats | stay |
 
 The author's mips are compressed as they are, or the rebuilt ones with *Rebuild all*. An sRGB tag is kept. Cubemaps are compressed face by face. Left alone: gradients, files with a long side of 64 or less, and sides that are not multiples of 4. (Call for the last two)
+
+**Optimise grey maps (BC4)** is independent of Compress and takes priority over it. All presets leave it off. Every type must have Optimise on. BC4 stores only red and halves the size of BC7 blocks.
+
+1. Every use must read red alone. Accept slot 3 on vanilla shader types 3 and 7, landscape sets and True PBR shapes, except True PBR fuzz that may read green (SLSF2 bit 25 set without bit 24). On non-PBR shapes accept slot 5 environment masks except complex material and `_rfaos`, and slot 7 specular maps with model-space normals (SLSF1 bit 12) except hair. An unclear use rules it out.
+2. Accept only flat 2D BC7, BC3, BC2 or uncompressed three- or four-channel 8-bit textures without an sRGB tag.
+3. In every top-level texel alpha must reach 250. The largest difference between colour channels must be at most 8, allowing up to 24 in at most 0.1% of texels.
+
+Only check pixels for enabled candidates. Use the header cache, progress, cancellation and memory limits. List failed colour checks under “Left alone: not plain grey”. The same size limits as Compress apply after resize.
+
+After deciding sizes, decode the levels needed for the edit once. Keep red as R8, add data mips or rebuild them as requested, drop levels for resize, then encode BC4 once at the selected quality. Convert existing mips unless rebuilding. Compare the decoded top level with red just before encoding. Below 30 dB PSNR, report the failure and write nothing.
 
 **Encoding quality** (owner, 2027-01-01, not built yet): *Fast*, *Default* or *Max*, for everything the run encodes. It goes in `mippr.toml` and the presets. Dropping mips encodes nothing and ignores it.
 
@@ -195,7 +205,7 @@ Min is 256 everywhere, 128 for cubemaps.
 - A new rule matches by kind, texture path, mesh path or single texture. Paths are globs, upper and lower case the same, `\` and `/` the same.
 - A new rule goes on top of its group. It can be moved within its group or removed. Changing what a rule matches by moves it to that group. (Call)
 - It can have a display name and a note. The list shows the name, or what the rule matches when there is none; the note shows as its tooltip. Both are free text and change nothing else.
-- A rule holds one line per type, or "All types", with *+ Add type*. Resize, Mips and Compression each have a *Use* list with Default, On and Off. Resize also has Max and Min. Mips has Build (Default, Add missing or Rebuild), Bake and Fill.
+- A rule holds one line per type, or "All types", with *+ Add type*. Resize, Mips and Compression each have a *Use* list with Default, On and Off. Compression also has *Optimise* with the same choices, dimmed outside Parallax and Shine and glow. Resize also has Max and Min. Mips has Build (Default, Add missing or Rebuild), Bake and Fill.
 - Show All types first, then the families in Resize order. Hide empty headings. Changing type moves the line with its keyboard focus and leaves the file order alone. The type list has the same headings and arrow keys skip them.
 - A rule without a line for the texture's type does not fit it, so a later rule can. A line for the exact type beats "All types" in the same rule. (Call)
 - Each field starts at **Default**. Read it from the winning line, then the matching line in *All textures*, then the main window. On and Off override the main switch. A rule can use the main sizes even when Resize is off there. Bake and Fill offer only Default and Off. Each needs its main switch on and neither line set to Off. The Include switches always win.
@@ -210,12 +220,12 @@ The other built-in rules can be changed or removed. *Restore built-in rules* res
 | Skin | colour and normal 4096 / 4096, shine half of colour / 1024 | PBR skin the same |
 | Face tints, a texture path rule for `textures/actors/character/facegendata/**` | 1024 / 256 | |
 | Dragons | 4096 / 4096 | |
-| Menus, sky, LOD, gradients | no limit | no mips, no compression |
+| Menus, sky, LOD, gradients | no limit | no mips, no compression or optimisation |
 | All textures | Default | one All types line with every field at Default |
 
 **`mippr.toml`** lies beside the exe and holds everything the window shows, plus: `summary_first`, `complete_at`, `compress_min_side`, `include_bsa`, `threads`. The window writes it on Start and on close, keeping comments. A mistake in it is shown with its line, and the run does not start. (Call)
 
-The match for *All textures* is `all = true`. Older files get this rule on load. In rule lines, `resize`, `mips` and `compress` take true or false and `build` takes "add" or "rebuild". Omitted fields mean Default. On save, the old `mips = "leave"` becomes `mips = false` and the old "add" and "rebuild" values move to `build`.
+The match for *All textures* is `all = true`. Older files get this rule on load. In `[compress]`, `optimise` defaults to false. In rule lines, `resize`, `mips`, `compress` and `optimise` take true or false and `build` takes "add" or "rebuild". Omitted fields mean Default. On save, the old `mips = "leave"` becomes `mips = false` and the old "add" and "rebuild" values move to `build`.
 
 ## Files and safety
 - Originals are never opened for writing. Output goes only to the chosen output folder, by default `MippRs_Output` in the MO2 mods folder, under the same `textures\...` path.

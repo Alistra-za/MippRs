@@ -149,8 +149,8 @@ impl eframe::App for Window {
                 id,
                 ViewportBuilder::default()
                     .with_title("Rules")
-                    .with_inner_size([960., 820.])
-                    .with_min_inner_size([960., 200.]),
+                    .with_inner_size([1040., 820.])
+                    .with_min_inner_size([1040., 200.]),
                 |ui, _| {
                     if ui.input(|i| i.viewport().close_requested()) {
                         app.rules_open = false;
@@ -231,7 +231,7 @@ fn edit_rules_restores_and_focuses_an_open_window_once() {
     h.run();
     assert_eq!(
         h.output().viewport_output[&id].builder.inner_size,
-        Some(egui::vec2(960., 820.))
+        Some(egui::vec2(1040., 820.))
     );
     for minimized in [false, true] {
         h.input_mut().viewports.entry(id).or_default().minimized = Some(minimized);

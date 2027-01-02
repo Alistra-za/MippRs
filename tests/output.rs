@@ -53,6 +53,7 @@ fn entry(key: &str) -> Entry {
         key: key.into(),
         mips: true,
         compressed: false,
+        optimised: false,
         resized: true,
     }
 }

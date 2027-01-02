@@ -1,5 +1,5 @@
 use crate::facts::{Make, Place};
-use crate::files::{Head, Stamp};
+use crate::files::{strips, Head, Stamp};
 use crate::rules::{AlphaUse, Edit, Layout, Mips};
 use crate::settings::{Quality, Type};
 use crate::special_mips;
@@ -7,7 +7,8 @@ use engine::config::Effort;
 use engine::mip_edit::{self, Alpha, Bake, Content, Options, Refused};
 use std::borrow::Cow;
 use texcore::dds::{
-    full_chain_len, read_dds_header, DdsFile, DdsPixelFormat, DDPF_FOURCC, DDS_HEADER_MAX,
+    full_chain_len, header_bytes, read_dds_header, resolve_header, DdsDesc, DdsFile,
+    DdsPixelFormat, Format, HeaderForm, DDPF_FOURCC, DDS_HEADER_MAX,
 };
 use texcore::mip_edit::check_shape;
 
@@ -18,6 +19,7 @@ pub struct Job {
     pub content: Option<Content>,
     pub to: Option<(u32, u32)>,
     pub compress: bool,
+    pub optimise: bool,
     pub effort: Effort,
     pub ty: Type,
 }
@@ -64,6 +66,7 @@ impl Job {
             content,
             to: edit.to,
             compress: edit.compress,
+            optimise: edit.optimise,
             effort: quality.effort(),
             ty,
         })
@@ -75,12 +78,13 @@ impl Job {
             Layout::Cube => " cube",
             Layout::Grass => " grass",
         };
-        if self.mips.is_none() && !self.compress {
+        if self.mips.is_none() && !self.compress && !self.optimise {
             return format!("{TESSALITH}{layout} resize {:?}", self.to);
         }
+        let target = if self.optimise { " BC4" } else { "" };
         let bake = self.mips.filter(|m| m.bake).map(|_| (self.ty, normal));
         format!(
-            "{TESSALITH}{layout} {:?} {:?} {:?} {:?} {} {bake:?}",
+            "{TESSALITH}{layout} {:?} {:?} {:?} {:?} {} {bake:?}{target}",
             self.mips, self.content, self.effort, self.to, self.compress
         )
     }
@@ -104,7 +108,67 @@ pub fn edit_with_report(
     normal: Option<&[u8]>,
     job: &Job,
 ) -> Result<(Vec<u8>, Option<String>), String> {
-    let mut out = Cow::Borrowed(bytes);
+    let (source, warning) = prepare(bytes, normal, job)?;
+    let out = if job.compress || job.optimise {
+        let content = job.content.unwrap_or(Content::Linear);
+        let encoded =
+            mip_edit::compress(&source, content, job.effort).map_err(|e| e.to_string())?;
+        if job.optimise {
+            check_red(&source, &encoded)?;
+        }
+        encoded
+    } else {
+        source.into_owned()
+    };
+    check_layout(bytes, &out, job)?;
+    Ok((out, warning))
+}
+
+fn red_levels(bytes: &[u8], job: &Job) -> Result<Vec<u8>, String> {
+    let dds = header(bytes)?;
+    let desc = DdsDesc {
+        format: Format::R8,
+        width: dds.width,
+        height: dds.height,
+        srgb: false,
+        header: resolve_header(Format::R8, false, HeaderForm::Auto),
+    };
+    let count = if job.mips.is_some_and(|m| m.rebuild) {
+        1
+    } else {
+        dds.levels.len()
+    };
+    let mut red = header_bytes(&desc, count as u32).map_err(|e| e.to_string())?;
+    red.reserve(
+        dds.levels[..count]
+            .iter()
+            .map(|(w, h, _)| *w as usize * *h as usize)
+            .sum(),
+    );
+    for (i, &(w, h, _)) in dds.levels[..count].iter().enumerate() {
+        // Add needs only the last stored level. Leave space for levels Resize will drop.
+        if i + 1 < count && job.to.is_some_and(|(x, y)| w > x || h > y) {
+            red.resize(red.len() + w as usize * h as usize, 0);
+        } else {
+            for strip in strips(bytes, &dds, i) {
+                red.extend(strip?.into_iter().map(|p| p[0]));
+            }
+        }
+    }
+    Ok(red)
+}
+
+fn prepare<'a>(
+    bytes: &'a [u8],
+    normal: Option<&[u8]>,
+    job: &Job,
+) -> Result<(Cow<'a, [u8]>, Option<String>), String> {
+    let mut out = if job.optimise {
+        Cow::Owned(red_levels(bytes, job)?)
+    } else {
+        Cow::Borrowed(bytes)
+    };
+    let bytes = &out;
     let mut warning = None;
     if let Some(mips) = job.mips {
         let content = job
@@ -146,12 +210,7 @@ pub fn edit_with_report(
     if let Some((w, h)) = job.to {
         out = Cow::Owned(mip_edit::resize(&out, w.max(h)).map_err(|e| e.to_string())?);
     }
-    if job.compress {
-        let content = job.content.unwrap_or(Content::Linear);
-        out = Cow::Owned(mip_edit::compress(&out, content, job.effort).map_err(|e| e.to_string())?);
-    }
-    check(bytes, &out, job)?;
-    Ok((out.into_owned(), warning))
+    Ok((out, warning))
 }
 
 fn header(bytes: &[u8]) -> Result<DdsFile, String> {
@@ -174,10 +233,37 @@ fn alpha_mode(dds: &DdsFile) -> u32 {
 }
 
 pub fn check(bytes: &[u8], result: &[u8], job: &Job) -> Result<(), String> {
+    check_layout(bytes, result, job)?;
+    if job.optimise {
+        check_red(&prepare(bytes, None, job)?.0, result)?;
+    }
+    Ok(())
+}
+
+fn check_red(source: &[u8], result: &[u8]) -> Result<(), String> {
+    let src = header(source)?;
+    let red = &source[src.payload_offset()..][src.levels[0].2.clone()];
+    let mut reference = red.iter();
+    let mut error = 0u64;
+    for strip in strips(result, &header(result)?, 0) {
+        for (p, &r) in strip?.into_iter().zip(&mut reference) {
+            error += u64::from(p[0].abs_diff(r)).pow(2);
+        }
+    }
+    // At 30 dB the mean squared error is 255 squared divided by 1000.
+    if reference.next().is_some() || error * 1000 > 255 * 255 * red.len() as u64 {
+        return Err("BC4 changed the red channel too much (below 30 dB).".into());
+    }
+    Ok(())
+}
+
+fn check_layout(bytes: &[u8], result: &[u8], job: &Job) -> Result<(), String> {
     use DdsPixelFormat::*;
     let src = header(bytes)?;
     let dst = header(result)?;
-    let expected = if job.compress {
+    let expected = if job.optimise {
+        Bc4
+    } else if job.compress {
         match src.format {
             Rgba8 { srgb } | Bgra8 { srgb } => Bc7 { srgb },
             Bgrx8 | Rgb8 => Bc7 { srgb: false },
@@ -189,9 +275,9 @@ pub fn check(bytes: &[u8], result: &[u8], job: &Job) -> Result<(), String> {
         src.format
     };
     if dst.format != expected
-        || (!job.compress && dst.header_kind != src.header_kind)
+        || (!job.compress && !job.optimise && dst.header_kind != src.header_kind)
         || dst.is_cubemap != src.is_cubemap
-        || alpha_mode(&src) != alpha_mode(&dst)
+        || (!job.optimise && alpha_mode(&src) != alpha_mode(&dst))
     {
         return Err("The edited texture has the wrong format or alpha mode.".into());
     }
@@ -216,7 +302,7 @@ pub fn check(bytes: &[u8], result: &[u8], job: &Job) -> Result<(), String> {
     } else {
         src.levels.len()
     };
-    if !job.compress && dropped < kept {
+    if !job.compress && !job.optimise && dropped < kept {
         // The kept levels are contiguous within each face, even after a resize.
         let range = src.levels[dropped].2.start..src.levels[kept - 1].2.end;
         let old_stride = src.levels.last().unwrap().2.end;
@@ -294,7 +380,13 @@ pub fn memory(head: &Head, file_bytes: u64, normal: Option<(&Head, u64)>, job: &
             }
         }
     }
-    if job.compress {
+    if job.optimise {
+        // Keep the red levels and room for a second chain during resize.
+        total = total
+            .saturating_add(pixels(head.levels[0]).saturating_mul(4))
+            .saturating_add(crate::files::strip_bytes(head.levels[0]));
+    }
+    if job.compress || job.optimise {
         let faces = if head.cube { 6 } else { 1 };
         for (w, h) in output_levels(head, job) {
             // RGBA codes, padded RGBA blocks, encoded blocks and the output DDS.
@@ -309,7 +401,9 @@ pub fn memory(head: &Head, file_bytes: u64, normal: Option<(&Head, u64)>, job: &
 
 pub fn result_bytes(head: &Head, job: &Job) -> u64 {
     let name = head.format.split(' ').next().unwrap();
-    let (block, size) = if job.compress {
+    let (block, size) = if job.optimise {
+        (true, 8)
+    } else if job.compress {
         (true, if name == "R8" { 8 } else { 16 })
     } else {
         match name {

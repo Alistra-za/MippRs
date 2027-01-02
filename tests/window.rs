@@ -193,6 +193,12 @@ fn choosing_a_preset_sets_the_switches() {
     click(&mut h, "Preset");
     click(&mut h, COMPRESS);
     checked(&h, "Compress uncompressed textures", true);
+    checked(&h, "Optimise grey maps (BC4)", false);
+    click(&mut h, "Compress uncompressed textures");
+    click(&mut h, "Optimise grey maps (BC4)");
+    checked(&h, "Optimise grey maps (BC4)", true);
+    checked(&h, "Compress uncompressed textures", false);
+    value(&h, "Preset", "Custom");
     click(&mut h, "Preset");
     click(&mut h, "Resize: Quality");
     value(&h, "Preset", "Resize: Quality");
@@ -1053,7 +1059,7 @@ fn a_broken_config_offers_try_again_and_is_kept() {
 
 fn rules(app: App) -> Window {
     builder()
-        .with_size([960., 820.])
+        .with_size([1040., 820.])
         .build_ui_state(|ui, app| app.rules_ui(ui), app)
 }
 
@@ -1092,6 +1098,7 @@ fn all_textures_stays_last_and_switches_work_by_mouse_and_keyboard() {
         "All types resize",
         "All types mips",
         "All types compression",
+        "All types optimise",
     ] {
         value(&h, name, "Default");
         tab_to(&mut h, name);
@@ -1386,6 +1393,7 @@ fn rule_columns_line_up_with_long_values() {
         ("bake", left_of("Bake")),
         ("fill", left_of("Fill")),
         ("compression", uses[2]),
+        ("optimise", left_of("Optimise")),
     ] {
         for ty in ["All types", "Complex material"] {
             let name = format!("{ty} {field}");
@@ -1398,11 +1406,8 @@ fn rule_columns_line_up_with_long_values() {
         }
     }
     let right = h.get_by_label("Note").rect().right();
-    for name in [
-        "Remove All types",
-        "Remove Complex material",
-        "Compression (off)",
-    ] {
+    assert!((left_of("Compression (off)") - uses[2]).abs() < 1.);
+    for name in ["Remove All types", "Remove Complex material"] {
         let x = h.get_by_label(name).rect().right();
         assert!((x - right).abs() <= 1., "{name}: {x} vs {right}");
     }
@@ -1414,6 +1419,8 @@ fn rule_columns_line_up_with_long_values() {
         ("PBR colour fill", 255),
         ("Normal maps fill", 115),
         ("RMAOS fill", 115),
+        ("Colour optimise", 115),
+        ("Shine and glow optimise", 255),
     ] {
         assert_eq!(
             text_in(&h, h.get_by_label(name).rect()).fallback_color.a(),
@@ -1592,6 +1599,7 @@ fn missing_parts_have_no_columns() {
         "All types bake",
         "All types fill",
         "All types compression",
+        "All types optimise",
     ] {
         assert!(h.query_by_label_contains(word).is_none(), "{word}");
     }
@@ -1640,7 +1648,7 @@ fn main_pictures() {
         assert_eq!(image.dimensions(), (760, 720));
         image.save(dir.join(file)).unwrap();
     }
-    let mut h = builder().with_size([960., 820.]).wgpu().build_ui_state(
+    let mut h = builder().with_size([1040., 820.]).wgpu().build_ui_state(
         |ui, app| {
             ui.painter()
                 .rect_filled(ui.ctx().content_rect(), 0., ui.visuals().panel_fill);

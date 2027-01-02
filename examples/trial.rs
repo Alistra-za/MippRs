@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use texcore::dds::{full_chain_len, read_dds, write_atomic};
 use texcore::decode::decode_level;
 
-const USAGE: &str = "trial <MO2 folder> <profile> <work folder> [--preset make-mipmaps|balanced|mipmaps-compress] [--write N]";
+const USAGE: &str = "trial <MO2 folder> <profile> <work folder> [--preset make-mipmaps|balanced|mipmaps-compress] [--optimise] [--write N]";
 
 fn free_space(path: &Path) -> Option<u64> {
     let result = Command::new("powershell.exe")
@@ -149,6 +149,7 @@ impl Log {
             writeln!(log, "{name} — {reason}").unwrap();
         }
         let mut types = BTreeMap::<_, usize>::new();
+        let mut optimised = BTreeMap::<_, usize>::new();
         let mut kinds = BTreeMap::<_, usize>::new();
         let mut reasons = BTreeMap::new();
         let mut examples = BTreeMap::<_, Vec<_>>::new();
@@ -187,6 +188,9 @@ impl Log {
                 }
             };
             if let Some(ty) = f.primary {
+                if edit.optimise {
+                    *optimised.entry((ty, row.format.unwrap())).or_default() += 1;
+                }
                 example(ty.label());
             } else if f.named {
                 example("Unclear");
@@ -207,6 +211,7 @@ impl Log {
                         edit.mips.map(|m| (m.bake, m.fill)),
                         edit.to.is_some(),
                         edit.compress,
+                        edit.optimise,
                     );
                     let group = groups.entry((f.primary, row.format, edits)).or_default();
                     if group.len() < limit {
@@ -219,6 +224,9 @@ impl Log {
         writeln!(log, "Planned {planned}, about {bytes} bytes\n\nTypes").unwrap();
         for ty in Type::ALL {
             writeln!(log, "{ty:?} {}", types.get(&Some(ty)).unwrap_or(&0)).unwrap();
+        }
+        for ((ty, format), count) in optimised {
+            writeln!(log, "Optimise {ty:?} {format} {count}").unwrap();
         }
         writeln!(log, "No type {}", types.get(&None).unwrap_or(&0)).unwrap();
         writeln!(log, "Hair normal + flow {normal_flow}\n\nKinds").unwrap();
@@ -352,14 +360,14 @@ fn trial(args: &[String]) -> Result<(), String> {
     };
     let mut preset = Preset::MakeMipmaps;
     let mut limit = 0;
-    for option in options.chunks(2) {
-        let [name, value] = option else {
-            return Err(USAGE.into());
-        };
-        match name.as_str() {
-            "--write" => limit = value.parse().map_err(|_| USAGE)?,
+    let mut optimise = false;
+    let mut options = options.iter().map(String::as_str);
+    while let Some(name) = options.next() {
+        match name {
+            "--optimise" => optimise = true,
+            "--write" => limit = options.next().ok_or(USAGE)?.parse().map_err(|_| USAGE)?,
             "--preset" => {
-                preset = match value.as_str() {
+                preset = match options.next().ok_or(USAGE)? {
                     "make-mipmaps" => Preset::MakeMipmaps,
                     "balanced" => Preset::Balanced,
                     "mipmaps-compress" => Preset::MipmapsCompress,
@@ -377,6 +385,7 @@ fn trial(args: &[String]) -> Result<(), String> {
         ..Default::default()
     };
     s.apply(preset);
+    s.optimise = optimise;
     s.advanced.summary_first = true;
     let log = Arc::new(Mutex::new(Log::default()));
     writeln!(
@@ -411,6 +420,29 @@ mod kit;
 mod tests {
     use super::{kit::*, trial};
     use std::fs;
+
+    #[test]
+    fn counts_grey_maps_by_type_and_format() {
+        let g = Game::new();
+        let mut grey = dds(128);
+        grey[128..].as_chunks_mut::<4>().0.fill([90, 90, 90, 255]);
+        write(g.high().join(A), grey);
+        write(g.low().join("meshes/a.nif"), mesh(&["", "", "", "", "", A]));
+        let work = g.dir.path().join("trial");
+        fs::create_dir(&work).unwrap();
+        trial(&[
+            g.s.instance.display().to_string(),
+            g.s.profile,
+            work.display().to_string(),
+            "--optimise".into(),
+        ])
+        .unwrap();
+        let text = fs::read_to_string(work.join("trial.txt")).unwrap();
+        assert!(
+            text.contains("Optimise Shine Bgra8 { srgb: false } 1"),
+            "{text}"
+        );
+    }
 
     #[test]
     fn grass_sample_ends_at_one_by_two_after_resize() {

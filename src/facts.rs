@@ -68,6 +68,7 @@ struct Shader {
     second: u32,
     alpha: u16,
     threshold: u8,
+    landscape: bool,
 }
 
 impl Shader {
@@ -151,6 +152,7 @@ impl Texture {
             found: Found {
                 fact: Fact {
                     named: false,
+                    red_only: true,
                     ..Fact::unread()
                 },
                 place,
@@ -214,6 +216,7 @@ impl Texture {
     }
 
     fn pbr_without_shape(&mut self, slot: u32, path: &str) {
+        self.found.fact.red_only = false;
         if slot == 6 {
             let make = if path.strip_suffix(".dds").unwrap_or(path).ends_with("_f") {
                 Make::ColourData
@@ -263,7 +266,17 @@ impl Texture {
                 f.alpha = AlphaUse::Blend;
             }
         }
-        if let Some((ty, make)) = shader.slot(slot, path) {
+        let usage = shader.slot(slot, path);
+        f.red_only &= match (slot, usage) {
+            (3, Some((Type::Parallax, _))) if shader.kind.is_none() => shader.landscape,
+            (3, Some((Type::Parallax, _))) => !shader.pbr() || shader.second & (3 << 24) != 1 << 25,
+            (5, Some((Type::Shine, _))) => shader.kind == Some(1),
+            (7, Some((Type::Shine, _))) => {
+                shader.kind == Some(1) && !shader.hair() && shader.first & MODEL != 0
+            }
+            _ => false,
+        };
+        if let Some((ty, make)) = usage {
             if slot == 5 && ty == Type::Shine {
                 self.found.probe = Probe::Complex;
             }
@@ -391,6 +404,7 @@ impl Collector {
                     .extension()
                     .is_some_and(|ext| ext.eq_ignore_ascii_case("bsa")),
             });
+            t.found.fact.red_only = false;
             t.typed(0, false, Type::Colour, Some(Make::ColourData));
             t.found.fact.path = path.clone();
             c.faces.push(t.found);
@@ -411,6 +425,7 @@ impl Collector {
             second: u.slsf2.unwrap_or_default(),
             alpha: u.alpha_flags.unwrap_or_default(),
             threshold: u.alpha_threshold.unwrap_or_default(),
+            landscape: false,
         };
         if let Some(t) = self.textures.get_mut(id) {
             t.on_mesh(source, kinds);
@@ -556,8 +571,10 @@ impl Collector {
                         second: s.slsf2.unwrap_or_default(),
                         alpha: s.alpha_flags.unwrap_or_default(),
                         threshold: s.alpha_threshold.unwrap_or_default(),
+                        landscape: false,
                     },
                     None => Shader {
+                        landscape,
                         first: if flags & 4 != 0 { MODEL } else { 0 },
                         ..Shader::default()
                     },
@@ -586,8 +603,9 @@ impl Collector {
                         && !landscape
                         && !name.ends_with("_p.dds")
                     {
+                        t.found.fact.red_only = false;
                         t.typed(3, pbr, Type::Shine, Some(Make::Stored));
-                    } else if shape.is_none() && pbr {
+                    } else if shape.is_none() && pbr && !(landscape && slot == 3) {
                         t.pbr_without_shape(slot as u32, name);
                     } else {
                         t.slot(shader, slot as u32, name);
@@ -668,6 +686,7 @@ impl Collector {
             t.by_name(path, &self.patcher);
             t.resolve_makes();
             let f = &mut t.found.fact;
+            f.red_only &= t.slotted && !t.fallback;
             f.meshes.sort_unstable();
             f.meshes.dedup();
             t.colours.sort_unstable_by_key(|&i| &paths[i]);

@@ -2,7 +2,7 @@
 
 MippRs is a Windows app for Skyrim SE and AE mods in Mod Organizer 2 (MO2).
 It reads your profile, including textures in BSA archives, and makes missing mipmaps by default.
-It can also rebuild mipmaps, shrink textures and compress uncompressed ones.
+It can also rebuild mipmaps, shrink textures, compress uncompressed textures and optimise grey maps.
 It writes changed textures to one output mod and leaves the originals alone.
 
 1. Run PGPatcher and your other texture tools first. Enable their output in MO2.
@@ -40,6 +40,27 @@ For complex grass with power-of-two sides, MippRs filters colour and normals sep
 
 Under **Mips**, choose **Fast**, **Default** or **Max** for encoding quality.
 *Make mipmaps* starts at Fast. Resize presets keep your choice. Rules that make mipmaps or compress textures use that quality.
+
+## Optimise grey maps (BC4)
+
+This switch is separate from **Compress** and starts off in every preset. In **Edit rules**, set
+**Optimise** under **Compression**. Every type that uses the texture must have it on.
+
+BC4 keeps only red and takes half the space of BC7. MippRs checks three things first.
+
+- Every use must read red alone. This can be a parallax height map (including landscape), an
+  environment mask or a model-space specular map. Fuzz that can read green, complex material,
+  hair specular maps and unclear uses rule it out.
+- The texture must be flat 2D, without an sRGB tag, in BC7, BC3, BC2 or uncompressed RGB or RGBA
+  with 8 bits per channel.
+- In the largest level, every pixel needs alpha of at least 250. The highest and lowest colour
+  values may differ by 8, or by up to 24 in at most one pixel per thousand.
+
+MippRs works out the sizes first. For the edit it decodes the needed levels once, keeps red,
+makes any requested mipmaps, drops levels for resize and encodes BC4 once at the chosen quality.
+It keeps the author's smaller levels unless you choose **Rebuild all**. The usual compression
+size limits apply to the result. Optimise takes priority over Compress. If BC4 changes red too
+much, MippRs skips the file and says why in the report.
 
 ## Texture types and starting sizes
 

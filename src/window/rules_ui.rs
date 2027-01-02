@@ -278,8 +278,9 @@ impl Columns {
     fn new(ui: &Ui, s: &Settings, available: Available) -> Self {
         let bake = (available.bake && s.bakes_shown()).then_some(s.bake);
         let fill = available.fill.then_some(s.fill);
-        let compress = available.compress.then_some(s.compress);
-        let narrow = 3 + [bake, fill, compress].iter().flatten().count();
+        let compress = available.compress.then_some(s.compress || s.optimise);
+        let narrow =
+            3 + [bake, fill].iter().flatten().count() + 2 * usize::from(available.compress);
         let wide = ui.available_width() - REMOVE - GAP * 3. - narrow as f32 * (SMALL + GAP);
         let ty = (wide * 0.35).round();
         let max = (wide * 0.38).round();
@@ -307,7 +308,7 @@ impl Columns {
                 self.mips,
             );
             if let Some(on) = self.compress {
-                heading(ui, "Compression", SMALL + GAP + REMOVE, on);
+                heading(ui, "Compression", 2. * (SMALL + GAP) + REMOVE, on);
             }
         });
         ui.horizontal(|ui| {
@@ -339,6 +340,7 @@ impl Columns {
             }
             if self.compress.is_some() {
                 label("Use", SMALL, true);
+                label("Optimise", SMALL, true);
             }
         });
     }
@@ -441,8 +443,10 @@ impl Columns {
         let mut mips = false;
         let mut bake = false;
         let mut fill = false;
+        let mut optimise = false;
         for ty in covered {
             let effective = line.with_defaults(all, Some(ty));
+            optimise |= matches!(ty, Type::Parallax | Type::Shine);
             resize |= effective.resize.unwrap_or(self.resize);
             if effective.mips.unwrap_or(self.mips) {
                 mips = true;
@@ -535,6 +539,14 @@ impl Columns {
                 &mut line.compress,
                 "On works even when the main window has compression off.",
             );
+            dim(ui, optimise, |ui| {
+                use_part(
+                    ui,
+                    "optimise",
+                    &mut line.optimise,
+                    "Save plain grey height, mask and specular maps as BC4.",
+                );
+            });
         }
     }
 }

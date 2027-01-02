@@ -390,7 +390,7 @@ fn execute(host: &Host, c: &Control, s: &mut Settings, prepare: bool) -> Result<
         })?;
         c.check()?;
         let headers = plan::read_headers(&cache, c, settings, &files, &scan)?;
-        Ok::<_, String>((scan, headers))
+        Ok::<_, String>((scan, headers, cache))
     };
     let (out, prepared) = if prepare {
         // These switches can still change before Start. Apply them when planning.
@@ -430,7 +430,7 @@ fn execute(host: &Host, c: &Control, s: &mut Settings, prepare: bool) -> Result<
     };
     c.check()?;
     in_pool(s.advanced.threads, || {
-        let (scan, headers) = match prepared {
+        let (scan, headers, cache) = match prepared {
             Some(result) => result,
             None => read(s)?,
         };
@@ -443,7 +443,7 @@ fn execute(host: &Host, c: &Control, s: &mut Settings, prepare: bool) -> Result<
         for (name, why) in &scan.gaps {
             report.line("Gaps", format_args!("{name} — {why}"));
         }
-        let plan = plan::build(c, s, headers, &out, scan, &mut report)?;
+        let plan = plan::build(c, s, headers, &out, scan, &mut report, (&files, cache))?;
         c.check()?;
         if c.trial.is_some() {
             c.phase("Checking space", 0, 0);

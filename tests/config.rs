@@ -31,6 +31,7 @@ fn no_file_gives_defaults_and_first_save_round_trips() {
         "mode = \"add\" # add or rebuild",
         "summary_first = false # show what would change before writing",
         "complete_at = 4 # a chain that ends at this size or smaller needs no more mips",
+        "optimise = false # grey height, mask and specular maps to BC4",
         "threads = 0 # 0 uses all cores but one",
         "line = [{ type = \"all\", max = 1024, min = 256 }]",
     ] {
@@ -39,7 +40,7 @@ fn no_file_gives_defaults_and_first_save_round_trips() {
     assert_fast_encoding(&text);
     assert_eq!(text.matches("[[rule]]").count(), 6);
     assert!(text.contains("all = true"));
-    assert!(text.contains("resize, mips and compress"));
+    assert!(text.contains("resize, mips, compress and optimise"));
     assert_eq!(Config::load(&path).unwrap().settings, Settings::default());
     config.save().unwrap();
     assert_eq!(fs::read_to_string(path).unwrap(), text);
@@ -157,6 +158,7 @@ fn every_value_round_trips() {
         bake: false,
         fill: false,
         compress: true,
+        optimise: true,
         rules: vec![],
         advanced: Advanced {
             summary_first: true,
@@ -197,6 +199,7 @@ fn every_value_round_trips() {
                 bake_off: true,
                 fill_off: true,
                 compress: Some(false),
+                optimise: Some(false),
             }],
             ..rule(matches)
         });
@@ -206,7 +209,7 @@ fn every_value_round_trips() {
     config.settings = settings.clone();
     config.save().unwrap();
     let text = fs::read_to_string(&path).unwrap();
-    assert!(text.contains("type = \"feature-1\", resize = true, max = \"colour\", min = 512, mips = false, build = \"rebuild\", bake = false, fill = false, compress = false"));
+    assert!(text.contains("type = \"feature-1\", resize = true, max = \"colour\", min = 512, mips = false, build = \"rebuild\", bake = false, fill = false, compress = false, optimise = false"));
     assert_eq!(Config::load(&path).unwrap().settings, settings);
 
     settings = config.settings.clone();

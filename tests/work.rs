@@ -52,6 +52,7 @@ fn job(mips: Option<Mips>, to: Option<(u32, u32)>, compress: bool) -> Job {
         mips,
         to,
         compress,
+        optimise: false,
         content: Some(Content::Linear),
         effort: Effort::Fast,
         ty: Type::Rmaos,
@@ -804,4 +805,62 @@ fn only_special_jobs_get_new_keys() {
     for layout in [Layout::Cube, Layout::Grass] {
         assert_ne!(Job { layout, ..j }.key(None), j.key(None));
     }
+}
+
+#[test]
+fn optimise_converts_stored_red_and_checks_the_actual_resize_level() {
+    let mut src = texture(Format::Rgba8, 32, 16, 2, false);
+    src[128..].as_chunks_mut::<4>().0[..512].fill([83, 84, 91, 255]);
+    src[128 + 512 * 4..]
+        .as_chunks_mut::<4>()
+        .0
+        .fill([39, 40, 47, 255]);
+    let mut j = Job {
+        optimise: true,
+        ..job(None, Some((16, 8)), false)
+    };
+    let h = head(&src, Probe::None).unwrap();
+    let plain = job(None, j.to, false);
+    assert_ne!(j.key(None), plain.key(None));
+    assert!(memory(&h, src.len() as u64, None, &j) > memory(&h, src.len() as u64, None, &plain));
+    for (mips, count, red) in [
+        (None, 1, 47),
+        (Some(ADD), 5, 47),
+        (
+            Some(Mips {
+                rebuild: true,
+                ..ADD
+            }),
+            5,
+            91,
+        ),
+    ] {
+        j.mips = mips;
+        let out = edit(&src, None, &j).unwrap();
+        let d = header(&out);
+        assert_eq!(
+            (d.format, d.width, d.height, d.mip_count),
+            (Pixel::Bc4, 16, 8, count)
+        );
+        assert_eq!(result_bytes(&h, &j), out.len() as u64);
+        check(&src, &out, &j).unwrap();
+        for (i, &(w, h, _)) in d.levels.iter().enumerate() {
+            let codes =
+                texcore::decode::decode_level_rgba(Pixel::Bc4, w, h, level(&out, 0, i)).unwrap();
+            assert!(codes.iter().all(|p| texcore::image::code8(p[0]) == red));
+        }
+        for (delta, ok) in [(8, true), (9, false)] {
+            let mut changed = out.clone();
+            changed[d.payload_offset()..][d.levels[0].2.clone()]
+                .as_chunks_mut::<8>()
+                .0
+                .fill([red + delta, 0, 0, 0, 0, 0, 0, 0]);
+            assert_eq!(check(&src, &changed, &j).is_ok(), ok);
+        }
+    }
+    let bc7 = mip_edit::compress(&src, Content::Linear, Effort::Fast).unwrap();
+    j.to = Some((8, 4));
+    let out = edit(&bc7, None, &j).unwrap();
+    assert_eq!(header(&out).format, Pixel::Bc4);
+    assert!(check(&bc7, &bc7, &j).is_err());
 }

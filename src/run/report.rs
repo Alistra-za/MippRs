@@ -139,13 +139,14 @@ impl Report {
         };
         writeln!(
             text,
-            "Profile {} | Mipmaps {} ({:?}) | Resize {} | Compress {} | Quality {:?} | \
+            "Profile {} | Mipmaps {} ({:?}) | Resize {} | Compress {} | Optimise {} | Quality {:?} | \
              Bake {} | Fill {} | {} {} | {} {} | Archives {} | {} rules",
             s.profile,
             part(s.mips, |l| l.mips),
             s.mip_mode,
             part(s.resize, |l| l.resize),
             part(s.compress, |l| l.compress),
+            part(s.optimise, |l| l.optimise),
             s.quality,
             on(s.bake),
             on(s.fill),

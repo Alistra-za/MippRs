@@ -171,7 +171,13 @@ pub(super) fn read_headers(
     Ok(headers)
 }
 
-fn fill_facts(scan: &mut Scan, headers: &mut [Option<Header>], s: &Settings, report: &mut Report) {
+fn fill_facts(
+    scan: &mut Scan,
+    headers: &mut [Option<Header>],
+    s: &Settings,
+    report: &mut Report,
+    previous: &HashMap<String, Entry>,
+) {
     for (t, header) in scan.found.iter_mut().zip(headers) {
         let f = &mut t.fact;
         if !f.named || f.excluded(s).is_some() {
@@ -207,6 +213,22 @@ fn fill_facts(scan: &mut Scan, headers: &mut [Option<Header>], s: &Settings, rep
                 f.cube = head.cube;
                 f.block = head.block;
                 f.compressible = head.compressible;
+                f.red_only &= !head.complex;
+                if f.red_only {
+                    f.grey = head.grey;
+                    // The output record can still answer the Keep question after a cache reset.
+                    if !s.optimise
+                        && f.grey.is_none()
+                        && previous.get(&f.path).is_some_and(|e| {
+                            e.optimised
+                                && e.source_stamp == h.stamp
+                                && e.source.root == t.place.root
+                                && e.source.in_archive == t.place.in_archive
+                        })
+                    {
+                        f.grey = Some(true);
+                    }
+                }
                 f.mips_possible = head.mips_possible;
                 f.complex_grass = head.grass;
                 if head.grass && (f.types.len() > 1 || t.make.is_none()) {
@@ -215,6 +237,85 @@ fn fill_facts(scan: &mut Scan, headers: &mut [Option<Header>], s: &Settings, rep
             }
         }
     }
+}
+
+fn read_grey(
+    c: &Control,
+    s: &Settings,
+    files: &Files,
+    cache: &Heads,
+    found: &[Found],
+    headers: &mut [Option<Header>],
+    facts: &mut [Fact],
+) -> Result<(), String> {
+    if !s.optimise
+        && !s
+            .rules
+            .iter()
+            .flat_map(|r| &r.lines)
+            .any(|l| l.optimise == Some(true))
+    {
+        return Ok(());
+    }
+    let matcher = rules::Matcher::new(&s.rules).map_err(|bad| bad.message)?;
+    let mut pending = Vec::new();
+    for (i, f) in facts.iter().enumerate() {
+        if f.red_only && f.grey.is_none() && !f.levels.is_empty() {
+            let header = headers[i].as_ref().unwrap();
+            if header.head.as_ref().unwrap().can_optimise() && matcher.optimise(f, s.optimise) {
+                let memory = header
+                    .bytes
+                    .saturating_add(crate::files::strip_bytes(f.levels[0]));
+                pending.push((i, header.stamp, memory));
+            }
+        }
+    }
+    let total = pending.len();
+    if total == 0 {
+        return Ok(());
+    }
+    let mut remaining = pending.as_slice();
+    let mut results = Vec::new();
+    c.phase("Checking grey maps", 0, total);
+    while !remaining.is_empty() {
+        c.check()?;
+        let n = batch(remaining, |&(_, _, memory)| memory);
+        let (group, rest) = remaining.split_at(n);
+        group
+            .par_iter()
+            .map(|&(i, stamp, _)| {
+                guarded(
+                    || {
+                        let source = files.read(&found[i].place, &facts[i].path)?;
+                        if source.stamp != stamp {
+                            return Err("The texture changed during the run.".into());
+                        }
+                        crate::files::plain_grey(&source.bytes)
+                    },
+                    "Could not check the grey map.",
+                )
+            })
+            .collect_into_vec(&mut results);
+        for (&(i, _, _), result) in group.iter().zip(results.drain(..)) {
+            let f = &mut facts[i];
+            match result {
+                Ok(grey) => {
+                    f.grey = Some(grey);
+                    cache.remember_grey(&found[i].place, &f.path, found[i].probe, grey);
+                }
+                Err(reason) => {
+                    f.levels.clear();
+                    headers[i].as_mut().unwrap().head = Err(reason);
+                }
+            }
+        }
+        remaining = rest;
+        c.phase("Checking grey maps", total - remaining.len(), total);
+    }
+    c.check()?;
+    cache
+        .save()
+        .map_err(|e| format!("Could not save the texture headers. {e}"))
 }
 
 fn parts(
@@ -276,6 +377,12 @@ fn parts(
         |s| &mut s.compress,
         |e| e.compressed,
         |e| e.compress,
+    )?;
+    consider(
+        "optimised grey maps",
+        |s| &mut s.optimise,
+        |e| e.optimised,
+        |e| e.optimise,
     )?;
     Ok(edits)
 }
@@ -357,6 +464,7 @@ impl Inputs<'_> {
             mips: job.mips.is_some(),
             resized: job.to.is_some(),
             compressed: job.compress,
+            optimised: job.optimise,
         };
         // Let the editor handle a readable but invalid normal map. Its size in memory is unknown.
         let memory = if normal.is_some() && normal_size.is_none() {
@@ -396,16 +504,25 @@ pub(super) fn build(
     out: &Output,
     mut scan: Scan,
     report: &mut Report,
+    (files, cache): (&Files, Heads),
 ) -> Result<Plan, String> {
-    fill_facts(&mut scan, &mut headers, s, report);
-    c.phase("Planning edits", 0, 0);
-    let facts: Vec<_> = scan
+    let mut previous: HashMap<_, _> = out.entries().into_iter().collect();
+    fill_facts(&mut scan, &mut headers, s, report, &previous);
+    let mut facts: Vec<_> = scan
         .found
         .iter_mut()
         .map(|t| std::mem::replace(&mut t.fact, Fact::unread()))
         .collect();
-    let mut previous: HashMap<_, _> = out.entries().into_iter().collect();
+    let was_on = s.optimise;
+    read_grey(c, s, files, &cache, &scan.found, &mut headers, &mut facts)?;
+    c.phase("Planning edits", 0, 0);
     let mut edits = parts(s, c, &previous, &facts)?;
+    if !was_on && s.optimise {
+        // Keep turns the switch on for all textures, including new ones.
+        read_grey(c, s, files, &cache, &scan.found, &mut headers, &mut facts)?;
+        edits = rules::plan(s, &facts).map_err(|bad| bad.message)?;
+    }
+    drop(cache);
     let inputs = Inputs {
         found: &scan.found,
         headers: &headers,

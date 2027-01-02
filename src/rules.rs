@@ -27,6 +27,8 @@ pub struct Fact {
     pub cube: bool,
     pub complex_grass: bool,
     pub compressible: bool,
+    pub red_only: bool,
+    pub grey: Option<bool>,
     pub gradient: bool,
     pub mips_possible: bool,
     pub colours: Vec<String>,
@@ -84,6 +86,8 @@ impl Fact {
             cube: false,
             complex_grass: false,
             compressible: false,
+            red_only: false,
+            grey: None,
             gradient: false,
             mips_possible: true,
             colours: Vec::new(),
@@ -194,6 +198,14 @@ impl<'a> Matcher<'a> {
         None
     }
 
+    pub(crate) fn optimise(&self, fact: &Fact, main: bool) -> bool {
+        fact.red_only
+            && fact
+                .types
+                .iter()
+                .all(|&ty| self.effective(fact, ty).optimise.unwrap_or(main))
+    }
+
     pub(crate) fn effective(&self, fact: &Fact, ty: Type) -> Line {
         self.line(fact, ty)
             .map(|(_, line)| *line)
@@ -224,6 +236,7 @@ pub enum Skip {
     Gradient,
     CompressTooSmall,
     CompressSides,
+    NotGrey,
 }
 
 impl Skip {
@@ -240,6 +253,7 @@ impl Skip {
             Self::NoStoredMip => "it holds no small enough mip, and making mips is off for it",
             Self::Gradient => "a colour gradient, compression would show as bands",
             Self::CompressTooSmall => "too small to compress",
+            Self::NotGrey => "Left alone: not plain grey",
             Self::CompressSides => "its sides are not multiples of 4, so it cannot be compressed",
         }
     }
@@ -259,12 +273,13 @@ pub struct Edit {
     pub mips: Option<Mips>,
     pub to: Option<(u32, u32)>,
     pub compress: bool,
+    pub optimise: bool,
     pub skips: Vec<Skip>,
 }
 
 impl Edit {
     pub fn changes(&self) -> bool {
-        self.mips.is_some() || self.to.is_some() || self.compress
+        self.mips.is_some() || self.to.is_some() || self.compress || self.optimise
     }
 }
 
@@ -333,9 +348,6 @@ fn mips(
     if fact.complex_grass && !fact.levels[0].0.is_power_of_two() {
         return Err(Skip::GrassSize);
     }
-    if !fact.mips_possible {
-        return Err(Skip::Format);
-    }
     Ok(Some(Mips {
         rebuild: mode == MipMode::Rebuild,
         bake: !fact.cube
@@ -351,6 +363,18 @@ fn mips(
             && ty.is_colour()
             && fact.alpha != AlphaUse::Data,
     }))
+}
+
+fn compression(s: &Settings, fact: &Fact, result: (u32, u32)) -> Result<(), Skip> {
+    if fact.gradient {
+        Err(Skip::Gradient)
+    } else if long(result) <= s.advanced.compress_min_side {
+        Err(Skip::CompressTooSmall)
+    } else if !whole_blocks(result) {
+        Err(Skip::CompressSides)
+    } else {
+        Ok(())
+    }
 }
 
 fn plan_one(
@@ -386,8 +410,9 @@ fn plan_one(
         Err(reason) => edit.skips.push(reason),
     }
     let top = fact.levels[0];
+    let mut target = top;
     if line.resize.unwrap_or(s.resize) {
-        let mut target = (1, 1);
+        target = (1, 1);
         let others = fact
             .types
             .iter()
@@ -412,24 +437,31 @@ fn plan_one(
             let reference = if ty.is_colour() { None } else { colour };
             target = target.max(size(fact, max, row.min.unwrap_or(main.min), reference));
         }
-        if target != top {
-            if edit.mips.is_some() || fact.levels.contains(&target) {
-                edit.to = Some(target);
-            } else {
-                edit.skips.push(Skip::NoStoredMip);
-            }
+    }
+    let grey = fact.grey.filter(|_| matcher.optimise(fact, s.optimise));
+    let can_make = fact.mips_possible || grey == Some(true) && compression(s, fact, target).is_ok();
+    if edit.mips.is_some() && !can_make {
+        edit.mips = None;
+        edit.skips.push(Skip::Format);
+    }
+    if target != top {
+        if edit.mips.is_some() || fact.levels.contains(&target) {
+            edit.to = Some(target);
+        } else {
+            edit.skips.push(Skip::NoStoredMip);
         }
     }
-    if line.compress.unwrap_or(s.compress) && fact.compressible && fact.primary.is_some() {
-        let result = edit.to.unwrap_or(top);
-        if fact.gradient {
-            edit.skips.push(Skip::Gradient);
-        } else if long(result) <= s.advanced.compress_min_side {
-            edit.skips.push(Skip::CompressTooSmall);
-        } else if !whole_blocks(result) {
-            edit.skips.push(Skip::CompressSides);
+    if grey == Some(false) {
+        edit.skips.push(Skip::NotGrey);
+    }
+    if grey == Some(true)
+        || line.compress.unwrap_or(s.compress) && fact.compressible && fact.primary.is_some()
+    {
+        if let Err(reason) = compression(s, fact, edit.to.unwrap_or(top)) {
+            edit.skips.push(reason);
         } else {
-            edit.compress = true;
+            edit.optimise = grey == Some(true);
+            edit.compress = !edit.optimise;
         }
     }
     edit
