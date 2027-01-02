@@ -326,6 +326,9 @@ pub(super) fn build(
     report: &mut Report,
 ) -> Result<Plan, String> {
     let headers = read_headers(host, c, s, files, &mut scan, report)?;
+    if c.trial.is_some() {
+        c.phase("Planning edits", 0, 0);
+    }
     let entries = out.entries();
     parts(s, c, &entries)?;
     let facts: Vec<_> = scan
@@ -424,5 +427,28 @@ pub(super) fn build(
     }
     plan.writes
         .sort_unstable_by_key(|w| std::cmp::Reverse(w.memory));
+    if let Some(trial) = &c.trial {
+        c.phase("Summarising the plan", 0, 0);
+        let mut writing = vec![false; facts.len()];
+        for w in &plan.writes {
+            writing[inputs.by_name[w.path.as_str()]] = true;
+        }
+        let mut rows = facts.iter().enumerate().map(|(i, fact)| super::Planned {
+            fact,
+            edit: &edits[i],
+            make: scan.found[i].make,
+            in_archive: scan.found[i].place.in_archive,
+            format: headers[i]
+                .as_ref()
+                .and_then(|h| h.head.as_ref())
+                .map(|h| h.format.as_str()),
+            write: writing[i],
+        });
+        if let Some(selected) = (trial.inspect)(&mut rows, &scan.gaps, plan.bytes) {
+            plan.writes.retain(|w| selected.contains(&w.path));
+            plan.bytes = plan.writes.iter().map(|w| w.result).sum();
+            plan.remove.clear();
+        }
+    }
     Ok(plan)
 }
