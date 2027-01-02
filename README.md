@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/assets/mipprs-logo.png" alt="MippRs" width="640"></p>
+
 # MippRs
 
 MippRs is a Windows app for Skyrim SE and AE mods in Mod Organizer 2 (MO2).
