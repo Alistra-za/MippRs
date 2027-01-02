@@ -6,7 +6,7 @@ use super::{
     Control, Report,
 };
 use crate::{
-    facts::{Found, Place, Probe},
+    facts::{Found, Make, Place, Probe},
     files::{Files, Head, Heads, Stamp, NOT_ORDINARY},
     output::{Entry, Origin, Output},
     rules::{self, Edit, Fact},
@@ -277,6 +277,15 @@ fn parts(
     Ok(edits)
 }
 
+fn make_for(t: &Found, f: &Fact, edit: &Edit) -> Option<Make> {
+    // Diffuse and inner layer can share data mips. Keep the old key for compression alone.
+    if edit.mips.is_some() && t.make.is_none() && f.types.contains(&Type::Colour) {
+        Some(Make::ColourData)
+    } else {
+        t.make
+    }
+}
+
 struct Inputs<'a> {
     found: &'a [Found],
     headers: &'a [Option<Header>],
@@ -300,7 +309,7 @@ impl Inputs<'_> {
         let job = Job::new(
             edit,
             f.primary.unwrap_or(Type::Colour),
-            t.make,
+            make_for(t, f, edit),
             f.alpha,
             self.settings.quality,
         )?;
@@ -530,7 +539,7 @@ pub(super) fn build(
         let mut rows = facts.iter().enumerate().map(|(i, fact)| super::Planned {
             fact,
             edit: &edits[i],
-            make: scan.found[i].make,
+            make: make_for(&scan.found[i], fact, &edits[i]),
             in_archive: scan.found[i].place.in_archive,
             format: headers[i]
                 .as_ref()

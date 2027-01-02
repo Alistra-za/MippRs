@@ -1,9 +1,12 @@
 use mipprs::facts::{Collector, Found, Make as M, Place, Probe, Rows};
 use mipprs::rules::AlphaUse::*;
+use mipprs::rules::{plan, Skip};
 use mipprs::settings::{
     Kind::*,
+    MipMode, Settings,
     Type::{self, *},
 };
+use mipprs::work::{edit, Job};
 use modscan::facts::{
     MeshRecord, MeshTexture, RecordTexture, TextureUse, TxstLink, WinningTexture,
 };
@@ -633,12 +636,16 @@ fn uses_add_up() {
         slsf2: Some(1 << 23),
         ..lighting("a", 5)
     };
-    let f = &s.collect(&[pbr.clone(), lighting("a", 0)])[0].fact;
+    let t = &s.collect(&[pbr.clone(), lighting("a", 0)])[0];
+    let f = &t.fact;
     assert_eq!(f.types, [Colour, Rmaos].into());
     assert_eq!(f.primary, Some(Colour));
+    assert!(!f.one_way);
+    assert_eq!(t.make, Some(M::Colour));
     assert!(f.pbr);
     let f = &s.collect(&[lighting("a", 0), TextureUse { slot: 0, ..pbr }])[0].fact;
     assert_eq!(f.primary, Some(PbrColour));
+    assert!(f.one_way);
     let f = &s.collect(&[
         lighting("a", 1),
         TextureUse {
@@ -649,6 +656,113 @@ fn uses_add_up() {
     ])[0];
     check(f, Some(Normal), None, Probe::None);
     assert!(!f.fact.one_way);
+}
+
+#[test]
+fn coat_and_normal_share_mips_with_plain_roughness() {
+    use texcore::dds::{dds_bytes, DdsDesc, Format, ResolvedHeader};
+    let scan = Scan::new(&["a"]);
+    let desc = DdsDesc {
+        width: 8,
+        height: 8,
+        format: Format::Rgba8,
+        srgb: false,
+        header: ResolvedHeader::Legacy,
+    };
+    for block in [1, 2] {
+        let coat = TextureUse {
+            shader_type: Some(11),
+            slsf2: Some((1 << 23) | (1 << 24)),
+            ..lighting("a", 6)
+        };
+        let normal = TextureUse {
+            shape_block: block,
+            slot: 1,
+            ..coat.clone()
+        };
+        let mut t = scan.collect(&[coat, normal]).pop().unwrap();
+        assert_eq!(t.fact.types, [PbrNormal, Feature1].into());
+        assert_eq!(t.fact.primary, Some(PbrNormal));
+        assert_eq!(t.make, Some(M::Normal));
+        for mip_mode in [MipMode::Add, MipMode::Rebuild] {
+            let s = Settings {
+                mip_mode,
+                ..Settings::default()
+            };
+            t.fact.levels = vec![(8, 8)];
+            if mip_mode == MipMode::Rebuild {
+                t.fact.levels.push((4, 4));
+            }
+            let e = plan(&s, std::slice::from_ref(&t.fact)).unwrap().remove(0);
+            assert!(e.mips.is_some(), "{:?}", e.skips);
+            let job = Job::new(&e, PbrNormal, t.make, t.fact.alpha, s.quality).unwrap();
+            for pair in [
+                [16, 128, 190, 20, 240, 128, 190, 180],
+                [255, 255, 255, 20, 255, 255, 255, 180],
+                [0, 0, 0, 20, 0, 0, 0, 180],
+            ] {
+                let levels = [pair.repeat(32), vec![7; 64]];
+                let bytes = dds_bytes(&desc, &levels[..t.fact.levels.len()]).unwrap();
+                let out = edit(&bytes, None, &job).unwrap();
+                assert_eq!(out.last(), Some(&100), "{mip_mode:?} {pair:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn fuzz_and_colour_share_only_data_alpha() {
+    let scan = Scan::new(&["a"]);
+    let fuzz = TextureUse {
+        shader_type: Some(11),
+        slsf2: Some((1 << 23) | (1 << 25)),
+        ..lighting("a", 6)
+    };
+    let colour = TextureUse {
+        slot: 0,
+        ..fuzz.clone()
+    };
+    for flags in [0, 1, 512] {
+        let other = TextureUse {
+            shape_block: 2,
+            alpha_flags: Some(flags),
+            ..colour.clone()
+        };
+        let mut t = scan
+            .collect(&[fuzz.clone(), colour.clone(), other])
+            .pop()
+            .unwrap();
+        assert_eq!(t.fact.types, [PbrColour, Feature1].into());
+        assert_eq!(t.make, Some(M::Colour));
+        t.fact.levels.push((16, 16));
+        let e = plan(&Settings::default(), &[t.fact]).unwrap().remove(0);
+        assert_eq!(e.mips.is_some(), flags == 0);
+        if flags != 0 {
+            assert_eq!(e.skips, [Skip::SeveralTypes]);
+        }
+    }
+}
+
+#[test]
+fn shine_can_share_stored_data_but_not_a_cubemap_slot() {
+    let scan = Scan::new(&["a"]);
+    for (shine, slot) in [(7, 3), (7, 4), (2, 4)] {
+        let at = |slot| TextureUse {
+            shader_type: Some(3),
+            ..lighting("a", slot)
+        };
+        let mut t = scan.collect(&[at(shine), at(slot)]).pop().unwrap();
+        assert!(t.fact.types.contains(&Shine));
+        t.fact.levels.push((16, 16));
+        let e = plan(&Settings::default(), &[t.fact]).unwrap().remove(0);
+        if slot == 3 {
+            assert_eq!(t.make, Some(M::Stored));
+            assert!(e.mips.is_some());
+        } else {
+            assert_eq!(e.skips, [Skip::SeveralTypes]);
+            assert!(!e.changes());
+        }
+    }
 }
 
 #[test]

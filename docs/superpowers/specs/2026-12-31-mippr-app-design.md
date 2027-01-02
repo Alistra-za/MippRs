@@ -73,6 +73,11 @@ Types come from the winning meshes first, then winning plugin texture sets and o
 | Feature 1 | True PBR slot 6 (coat normal and roughness or fuzz), wet skin `_wet` in slot 6 | coat and wet skin use normal with alpha kept, fuzz uses colour with `Data` |
 | Feature 2 | True PBR slot 7 (subsurface or coat colour), hair `_flow` in slot 7 | colour with `Data` for True PBR, stored data for flow |
 
+**Owner rulings, 2027-01-02**
+
+- On True PBR shapes, slot 4 (counting from 0) gives no type because later versions may use this cubemap slot for something else.
+- On True PBR shapes, normals get the same mipmaps with or without the model-space flag. Both kinds are averaged as X, Y and Z and brought to unit length.
+
 On shapes without the True PBR flag and in texture sets, endings before `.dds` ignore case. Skip the complex material test for `_rfaos`. Use `_wet` for shader type 4, 5 or unknown and `_flow` for type 6 or unknown. With back lighting (SLSF2 bit 27), hair uses slot 7 as stored data whatever its name. Without the `_flow` ending it still uses Shine and glow and counts as Vanilla.
 
 **Hair normal + flow** packs normal X and Y in red and green and flow X and Y in blue and alpha. A slot 1 map qualifies if the winning JSON beside it (`x_n.json` for `x_n.dds`) has `"normal_flow": true` or a winning mesh uses it on a Lighting hair shape (type 6) and contains `CSHairNormalFlow`. Missing, false or damaged JSON gives no mark. The name marks the whole mesh. Search the first 64 KiB of loose meshes and read archived meshes through the archive reader. Check only hair meshes, in parallel with the same progress and cancellation as texture headers. Cache the result by size and date. An unreadable mesh gives no mark.
@@ -81,7 +86,7 @@ An ordinary normal use elsewhere does not override the mark or count as a second
 
 For switches and reports, True PBR files, packed hair normal + flow and files with any Community Shaders type count as Community Shaders. Complex material comes next, then Vanilla. True PBR glow and height maps use the sizes for Shine and glow and Parallax. The preview and final report give all three counts. Planned, changed and skipped files appear under their family with a count, omitting empty families.
 
-- A texture used in several types counts as the type of its lowest slot for rules, takes the larger of the sizes, and its mips are left alone, missing ones too. (Call)
+- A texture used in several types takes the largest size they call for. MippRs makes mips only if every use needs the same filtering, including alpha, and every type has mips on. The lowest numbered slot decides Build and compression. Bake normals is always off for these textures. (Owner, 2027-01-02)
 - **Used but unclear:** sized as Colour, mips untouched, never compressed. (Call for compression)
 - **Named by nothing:** left alone and counted, whatever its file name says; face data is the exception, see below. If the game never loads it, a smaller copy only costs disk space.
 - PBR means the shape has the True PBR flag, a PBR JSON names the texture, or it lies under `textures\pbr\`. A texture used by both a PBR and a standard shape counts as PBR.

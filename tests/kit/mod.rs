@@ -59,6 +59,8 @@ pub fn lighting_mesh(slots: &[&str], ty: i32, flags: i32, strings: &[&str]) -> V
     ]);
     if ty == 6 {
         shader.extend(words(&[one; 3]));
+    } else if ty == 11 {
+        shader.extend(words(&[one; 5]));
     }
     let mut set = words(&[slots.len() as i32]);
     for s in slots {

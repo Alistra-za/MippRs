@@ -58,6 +58,10 @@ Under **Mips**, choose **Fast**, **Default** or **Max** for encoding quality.
 
 Min is 256 everywhere, 128 for cubemaps.
 
+When a texture has several types, MippRs keeps the largest size they call for.
+It makes mipmaps only if every use needs the same filtering and every type has mipmaps on.
+The lowest numbered slot decides **Build** and compression. MippRs skips **Bake normals** for these textures.
+
 **Include complex material** covers the complex mask. The colour and normal beside it usually belong to Vanilla.
 **Include Community Shaders** covers True PBR, Advanced Skin and hair flow.
 These switches apply to rules too. The report groups files by the same families.
@@ -65,6 +69,11 @@ These switches apply to rules too. The report groups files by the same families.
 True PBR glow and height maps use the sizes for Shine and glow and Parallax.
 Advanced Skin maps ending in `_rfaos` use RMAOS, wet skin maps use Feature 1 and hair maps ending in `_flow` use Feature 2.
 Packed hair normal + flow uses the Normal maps size. MippRs averages all four channels separately and never uses this map to bake roughness.
+
+**True PBR shapes**
+
+- On True PBR shapes, slot 4 (counting from 0) gives no type because later versions may use this cubemap slot for something else.
+- On True PBR shapes, normals get the same mipmaps with or without the model-space flag. Both kinds are averaged as X, Y and Z and brought to unit length.
 
 ## Rust library
 

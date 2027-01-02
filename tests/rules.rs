@@ -650,6 +650,7 @@ fn blocked_mips_say_why_only_when_they_were_needed() {
         (
             Fact {
                 types: [Colour, Normal].into(),
+                one_way: false,
                 ..fact.clone()
             },
             Skip::SeveralTypes,
@@ -921,6 +922,50 @@ fn several_types_take_the_larger_size() {
 }
 
 #[test]
+fn shared_mips_need_every_type_but_build_comes_from_the_lowest_slot() {
+    let mut r = rule(Match::All);
+    r.lines = vec![
+        Line {
+            ty: Some(Parallax),
+            build: Some(MipMode::Rebuild),
+            ..Line::default()
+        },
+        Line {
+            ty: Some(Shine),
+            build: Some(MipMode::Add),
+            ..Line::default()
+        },
+    ];
+    let mut s = Settings {
+        rules: vec![r],
+        ..Settings::default()
+    };
+    let f = Fact {
+        types: [Shine, Parallax].into(),
+        ..texture(Parallax, 256)
+    };
+    assert!(edit(&s, &f).mips.unwrap().rebuild);
+    s.rules[0].lines[1].mips = Some(false);
+    let e = edit(&s, &f);
+    assert!(e.mips.is_none() && e.skips.is_empty());
+    s.mips = false;
+    for line in &mut s.rules[0].lines {
+        line.mips = Some(true);
+    }
+    assert!(edit(&s, &f).mips.unwrap().rebuild);
+}
+
+#[test]
+fn shared_rmaos_gets_plain_mips_even_with_a_normal() {
+    let s = Settings::default();
+    let mut f = texture(Rmaos, 256);
+    f.has_normal = true;
+    assert!(edit(&s, &f).mips.unwrap().bake);
+    f.types.insert(Shine);
+    assert!(!edit(&s, &f).mips.unwrap().bake);
+}
+
+#[test]
 fn the_primary_type_is_the_slots_not_the_enums() {
     let mut r = rule(Match::TexturePath("**".into()));
     r.lines[0].ty = Some(PbrColour);
@@ -933,6 +978,7 @@ fn the_primary_type_is_the_slots_not_the_enums() {
     };
     let mut f = Fact {
         types: [Parallax, PbrColour].into(),
+        one_way: false,
         compressible: true,
         ..texture(PbrColour, 256)
     };

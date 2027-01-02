@@ -300,7 +300,12 @@ fn size(fact: &Fact, max: Max, min: u32, colour: Option<u32>) -> (u32, u32) {
     current
 }
 
-fn mips(s: &Settings, fact: &Fact, line: &Line) -> Result<Option<Mips>, Skip> {
+fn mips(
+    s: &Settings,
+    fact: &Fact,
+    line: &Line,
+    matcher: &Matcher<'_>,
+) -> Result<Option<Mips>, Skip> {
     if !line.mips.unwrap_or(s.mips) {
         return Ok(None);
     }
@@ -314,8 +319,13 @@ fn mips(s: &Settings, fact: &Fact, line: &Line) -> Result<Option<Mips>, Skip> {
         return Ok(None);
     }
     let ty = fact.primary.ok_or(Skip::Unclear)?;
-    if !fact.one_way || fact.types.len() > 1 {
+    if !fact.one_way {
         return Err(Skip::SeveralTypes);
+    }
+    for &other in &fact.types {
+        if other != ty && !matcher.effective(fact, other).mips.unwrap_or(s.mips) {
+            return Ok(None);
+        }
     }
     if ty == Type::Cubemap && !fact.cube {
         return Err(Skip::CubeSlot);
@@ -330,6 +340,7 @@ fn mips(s: &Settings, fact: &Fact, line: &Line) -> Result<Option<Mips>, Skip> {
         rebuild: mode == MipMode::Rebuild,
         bake: !fact.cube
             && !fact.complex_grass
+            && fact.types.len() == 1
             && s.bake
             && !line.bake_off
             && ty.bakes()
@@ -370,7 +381,7 @@ fn plan_one(
     };
     let primary = fact.primary.unwrap_or(Type::Colour);
     let line = matcher.effective(fact, primary);
-    match mips(s, fact, &line) {
+    match mips(s, fact, &line, matcher) {
         Ok(mips) => edit.mips = mips,
         Err(reason) => edit.skips.push(reason),
     }

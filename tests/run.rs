@@ -284,6 +284,59 @@ fn packed_normal_wins_over_an_ordinary_use_and_never_bakes() {
 }
 
 #[test]
+fn colour_and_inner_layer_keep_the_compression_key_and_can_add_mips() {
+    let mut g = Game::new();
+    g.s.mips = false;
+    g.s.compress = true;
+    g.s.advanced.compress_min_side = 4;
+    write(
+        g.low().join("meshes/other.nif"),
+        lighting_mesh(&["", "", "", "", "", "", A], 11, 1 << 24, &[]),
+    );
+    write(
+        g.low().join("meshes/pbr.nif"),
+        lighting_mesh(&[A], 0, 1 << 23, &[]),
+    );
+    g.run();
+    let record: serde_json::Value =
+        serde_json::from_slice(&fs::read(g.out("mippr-record.json")).unwrap()).unwrap();
+    let key = record["files"][A]["key"].as_str().unwrap();
+    assert!(key.ends_with(" None None Fast None true None"), "{key}");
+    g.s.mips = true;
+    g.run();
+    assert_eq!(dimensions(g.out(A)), (32, 6), "{}", g.report());
+}
+
+#[test]
+fn packed_normal_can_share_a_stored_mask_but_not_glow() {
+    let g = Game::new();
+    let name = "textures/hair_n.dds";
+    let bytes = dds(16);
+    write(g.low().join(name), &bytes);
+    write(g.low().join("meshes/plain.nif"), mesh(&["", name]));
+    write(
+        g.low().join("meshes/hair.nif"),
+        lighting_mesh(
+            &["", name, "", "", "", "", "", name],
+            6,
+            0,
+            &["CSHairNormalFlow"],
+        ),
+    );
+    g.run();
+    let out = fs::read(g.out(name)).unwrap_or_else(|_| panic!("{}", g.report()));
+    assert_eq!(&out[bytes.len()..][..4], &[42; 4]);
+    write(g.low().join("meshes/glow.nif"), mesh(&["", "", name]));
+    g.run();
+    assert!(
+        g.report().contains(Skip::SeveralTypes.text()),
+        "{}",
+        g.report()
+    );
+    assert!(!g.out(name).try_exists().unwrap());
+}
+
+#[test]
 fn a_run_changes_textures_and_leaves_originals_alone() {
     let g = Game::new();
     let originals = || hashes(&g.s.instance, &g.s.output);

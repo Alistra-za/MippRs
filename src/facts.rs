@@ -174,9 +174,11 @@ impl Texture {
         let previous = &mut self.makes[ty as usize];
         if !f.types.insert(ty) && *previous != make {
             f.one_way = false;
+            *previous = None;
             self.found.make = None;
+        } else {
+            *previous = make;
         }
-        *previous = make;
         if (slot, !pbr) < self.rank {
             self.rank = (slot, !pbr);
             f.primary = Some(ty);
@@ -184,6 +186,25 @@ impl Texture {
                 self.found.make = make;
             }
         }
+    }
+
+    fn resolve_makes(&mut self) {
+        let f = &mut self.found.fact;
+        let Some(primary) = f.primary else {
+            return;
+        };
+        let content = |ty: Type| match self.makes[ty as usize] {
+            Some(Make::Colour) if f.alpha == AlphaUse::Data => Some(Make::ColourData),
+            // Colour can be both diffuse and an inner layer.
+            None if ty == Type::Colour && f.alpha == AlphaUse::Data => Some(Make::ColourData),
+            make => make,
+        };
+        let first = content(primary);
+        f.one_way = if primary == Type::Cubemap {
+            f.types.len() == 1
+        } else {
+            first.is_some() && f.types.iter().all(|&ty| content(ty) == first)
+        };
     }
 
     fn on_mesh(&mut self, path: &Arc<str>, kinds: &BTreeSet<Kind>) {
@@ -595,7 +616,9 @@ impl Collector {
     }
 
     pub(crate) fn mark_flow(&mut self, id: usize) {
-        let found = &mut self.textures[id].found;
+        let t = &mut self.textures[id];
+        t.makes[Type::Normal as usize] = Some(Make::Stored);
+        let found = &mut t.found;
         let f = &mut found.fact;
         f.normal_flow = true;
         if f.types.remove(&Type::PbrNormal) {
@@ -603,7 +626,6 @@ impl Collector {
         }
         if matches!(f.primary, Some(Type::Normal | Type::PbrNormal)) {
             f.primary = Some(Type::Normal);
-            f.one_way = f.types.len() == 1;
             found.make = Some(Make::Stored);
         }
     }
@@ -644,6 +666,7 @@ impl Collector {
         for (id, mut t) in self.textures.into_iter().enumerate() {
             let path = &paths[id];
             t.by_name(path, &self.patcher);
+            t.resolve_makes();
             let f = &mut t.found.fact;
             f.meshes.sort_unstable();
             f.meshes.dedup();
