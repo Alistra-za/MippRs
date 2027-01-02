@@ -1,0 +1,101 @@
+name: Release build
+
+# Run from the Actions tab: tests and an unsigned zip.
+# A v* tag signs mipprs.exe as well and drafts a GitHub release. A tag with "-signtest" stops after signing.
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tag matches the version in Cargo.toml
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          $tag = '${{ github.ref_name }}'
+          if ($tag -ne "v$version" -and $tag -notlike "v$version-signtest*") { throw "$tag is not v$version" }
+      - name: Install toolchain
+        run: rustup toolchain install
+      - run: cargo test --locked
+      - run: cargo build --locked --release --bin mipprs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unsigned
+          path: target/x86_64-pc-windows-msvc/release/mipprs.exe
+          if-no-files-found: error
+          retention-days: 3
+
+  sign:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-latest
+    environment: release-signing
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: unsigned
+          path: dist/MippRs
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2
+        with:
+          endpoint: ${{ secrets.SIGNING_ENDPOINT }}
+          signing-account-name: ${{ secrets.SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.SIGNING_PROFILE }}
+          files: ${{ github.workspace }}\dist\MippRs\mipprs.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+      - name: Verify the signature and make the zip
+        shell: pwsh
+        run: |
+          $signature = Get-AuthenticodeSignature -LiteralPath dist/MippRs/mipprs.exe
+          if ($signature.Status -ne 'Valid' -or !$signature.TimeStamperCertificate) {
+            throw "mipprs.exe is missing a valid timestamped signature ($($signature.Status))"
+          }
+          Copy-Item LICENSE, README.md dist/MippRs
+          $zip = "dist/MippRs-$('${{ github.ref_name }}'.TrimStart('v'))-win-x64.zip"
+          Compress-Archive -Path dist/MippRs -DestinationPath $zip
+          "$((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower())  $(Split-Path -Leaf $zip)" | Set-Content dist/SHA256SUMS.txt -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signed
+          path: |
+            dist/MippRs-*-win-x64.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+  release:
+    needs: sign
+    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-signtest')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: signed
+          path: dist
+      # A draft: the owner reads it and presses Publish.
+      - name: Draft the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --draft --verify-tag --title "MippRs ${GITHUB_REF_NAME#v}" --generate-notes dist/*
