@@ -80,7 +80,10 @@ impl App {
             } else {
                 "Exceptions for sizes and mips"
             });
-            let edit = Button::new(format!("Edit rules ({})", self.config.settings.rules.len()));
+            let edit = Button::new(format!(
+                "Edit rules ({})",
+                self.config.settings.rule_count()
+            ));
             if ui.add_sized([ui.available_width(), 26.], edit).clicked() {
                 self.focus_rules = self.rules_open;
                 self.rules_open = true;

@@ -3,7 +3,7 @@ use eframe::egui::{self, vec2, Button, RichText, Ui};
 use super::main_ui::{combo, group, max_text, maxes, type_tip, MINS};
 use super::{App, Available};
 use crate::rules::check_path;
-use crate::settings::{Kind, Line, Match, Max, Rule, RuleMips, Settings, Type};
+use crate::settings::{Kind, Line, Match, Max, MipMode, Rule, Settings, Type};
 
 #[derive(Default)]
 pub(super) struct PathCheck;
@@ -28,8 +28,8 @@ impl App {
                 "sizes and mips"
             };
             ui.weak(format!(
-                "Exceptions for {parts}. Single textures win over paths, paths over kinds. \
-                 Within a group the first fit wins. Default follows the main window."
+                "Exceptions for {parts}. Single textures win over paths, paths over kinds, and All textures comes last. \
+                 Within a group the first fit wins. Default follows All textures, then the main window."
             ));
             self.rule_list(ui);
             let s = &mut self.config.settings;
@@ -42,10 +42,12 @@ impl App {
             }
             group(ui, &s.rules[*selected].shown(), |ui| {
                 let columns = Columns::new(ui, s, self.available);
-                let rule = &mut s.rules[*selected];
+                let (before, after) = s.rules.split_at_mut(*selected + 1);
+                let rule = &mut before[*selected];
+                let all = after.last().filter(|r| r.matches == Match::All);
                 let old_group = rule.matches.group();
                 fields(ui, rule);
-                columns.lines(ui, &mut rule.lines);
+                columns.lines(ui, &mut rule.lines, all);
                 let new_group = rule.matches.group();
                 if old_group != new_group {
                     let rule = s.rules.remove(*selected);
@@ -65,6 +67,7 @@ impl App {
             "Single textures",
             "Mesh and texture paths",
             "Kinds of things",
+            "Defaults",
         ];
         let mut add = rules.is_empty() && ui.button("+ New rule").clicked();
         let mut first = 0;
@@ -139,18 +142,19 @@ fn insert_rule(rules: &mut Vec<Rule>, rule: Rule) -> usize {
 fn rule_buttons(ui: &mut Ui, s: &mut Settings, selected: &mut usize) {
     ui.horizontal(|ui| {
         let group = s.rules[*selected].matches.group();
+        let fixed = s.rules[*selected].matches == Match::All;
         for (name, step) in [("Move up", -1), ("Move down", 1)] {
             let target = selected.wrapping_add_signed(step);
-            let can_move = s
-                .rules
-                .get(target)
-                .is_some_and(|r| r.matches.group() == group);
+            let can_move = !fixed
+                && s.rules
+                    .get(target)
+                    .is_some_and(|r| r.matches.group() == group);
             if ui.add_enabled(can_move, Button::new(name)).clicked() {
                 s.rules.swap(*selected, target);
                 *selected = target;
             }
         }
-        if ui.button("Remove rule").clicked() {
+        if ui.add_enabled(!fixed, Button::new("Remove rule")).clicked() {
             s.rules.remove(*selected);
             *selected = (*selected).min(s.rules.len().saturating_sub(1));
         }
@@ -176,6 +180,10 @@ fn field(ui: &mut Ui, name: &str, text: &mut String, width: f32) {
 fn fields(ui: &mut Ui, rule: &mut Rule) {
     ui.horizontal(|ui| {
         let by = match rule.matches {
+            Match::All => {
+                ui.label("All textures");
+                return;
+            }
             Match::Kind(_) => "Kind of thing",
             Match::TexturePath(_) => "Texture path",
             Match::MeshPath(_) => "Mesh path",
@@ -204,6 +212,7 @@ fn fields(ui: &mut Ui, rule: &mut Rule) {
             };
         }
         match &mut rule.matches {
+            Match::All => unreachable!(),
             Match::Kind(kind) => {
                 combo(ui, "Kind", ui.available_width(), kind, Kind::ALL, |k| {
                     k.label().into()
@@ -270,7 +279,7 @@ impl Columns {
         let bake = (available.bake && s.bakes_shown()).then_some(s.bake);
         let fill = available.fill.then_some(s.fill);
         let compress = available.compress.then_some(s.compress);
-        let narrow = 1 + [bake, fill, compress].iter().flatten().count();
+        let narrow = 3 + [bake, fill, compress].iter().flatten().count();
         let wide = ui.available_width() - REMOVE - GAP * 3. - narrow as f32 * (SMALL + GAP);
         let ty = (wide * 0.35).round();
         let max = (wide * 0.38).round();
@@ -289,12 +298,12 @@ impl Columns {
     fn headings(&self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             ui.add_space(self.ty + GAP);
-            heading(ui, "Resize", self.max + GAP + SMALL, self.resize);
+            heading(ui, "Resize", self.max + 2. * (GAP + SMALL), self.resize);
             let switches = self.bake.is_some() as u8 + self.fill.is_some() as u8;
             heading(
                 ui,
                 "Mips",
-                self.build + switches as f32 * (GAP + SMALL),
+                self.build + (1 + switches) as f32 * (GAP + SMALL),
                 self.mips,
             );
             if let Some(on) = self.compress {
@@ -309,8 +318,10 @@ impl Columns {
                 });
             };
             label("Type", self.ty, true);
+            label("Use", SMALL, true);
             label("Max", self.max, self.resize);
             label("Min", SMALL, self.resize);
+            label("Use", SMALL, true);
             label("Build", self.build, self.mips);
             if let Some(on) = self.bake {
                 label(
@@ -326,13 +337,13 @@ impl Columns {
                     self.mips && on,
                 );
             }
-            if let Some(on) = self.compress {
-                label("Use", SMALL, on);
+            if self.compress.is_some() {
+                label("Use", SMALL, true);
             }
         });
     }
 
-    fn lines(&self, ui: &mut Ui, lines: &mut Vec<Line>) {
+    fn lines(&self, ui: &mut Ui, lines: &mut Vec<Line>, all: Option<&Rule>) {
         ui.spacing_mut().item_spacing.x = GAP;
         self.headings(ui);
         let types = Type::ALL.into_iter().map(Some).chain([None]);
@@ -368,7 +379,7 @@ impl Columns {
                 {
                     line.max = None;
                 }
-                self.values(ui, line);
+                self.values(ui, line, all);
                 if ui
                     .add_enabled(can_remove, Button::new("×").min_size(vec2(REMOVE, 26.)))
                     .accessible_name(format!("Remove {name}"))
@@ -393,9 +404,34 @@ impl Columns {
         }
     }
 
-    fn values(&self, ui: &mut Ui, line: &mut Line) {
+    fn values(&self, ui: &mut Ui, line: &mut Line, all: Option<&Rule>) {
         let name = type_name(line.ty);
-        dim(ui, self.resize, |ui| {
+        let use_part = |ui: &mut Ui, field: &str, value: &mut Option<bool>, tip: &str| {
+            combo(
+                ui,
+                &format!("{name} {field}"),
+                SMALL,
+                value,
+                [None, Some(true), Some(false)],
+                |v| {
+                    match v {
+                        None => "Default",
+                        Some(true) => "On",
+                        Some(false) => "Off",
+                    }
+                    .into()
+                },
+            )
+            .on_hover_text(tip);
+        };
+        let effective = line.with_defaults(all, line.ty);
+        use_part(
+            ui,
+            "resize",
+            &mut line.resize,
+            "On works even when the main window has resizing off.",
+        );
+        dim(ui, effective.resize.unwrap_or(self.resize), |ui| {
             combo(
                 ui,
                 &format!("{name} max"),
@@ -413,18 +449,24 @@ impl Columns {
                 |m| m.map_or_else(|| "Default".into(), |v| v.to_string()),
             );
         });
-        use RuleMips::*;
-        dim(ui, self.mips, |ui| {
+        use MipMode::*;
+        use_part(
+            ui,
+            "mips",
+            &mut line.mips,
+            "On works even when the main window has mipmaps off.",
+        );
+        let mips = effective.mips.unwrap_or(self.mips);
+        dim(ui, mips, |ui| {
             combo(
                 ui,
                 &format!("{name} build"),
                 self.build,
-                &mut line.mips,
-                [None, Some(Leave), Some(Add), Some(Rebuild)],
+                &mut line.build,
+                [None, Some(Add), Some(Rebuild)],
                 |m| {
                     match m {
                         None => "Default",
-                        Some(Leave) => "Leave",
                         Some(Add) => "Add missing",
                         Some(Rebuild) => "Rebuild",
                     }
@@ -449,7 +491,7 @@ impl Columns {
         if let Some(on) = self.bake {
             switch(
                 "bake",
-                self.mips && on && line.ty.is_none_or(Type::bakes),
+                mips && on && !effective.bake_off && line.ty.is_none_or(Type::bakes),
                 &mut line.bake_off,
                 "Choose whether to bake normals into roughness.",
             );
@@ -457,17 +499,17 @@ impl Columns {
         if let Some(on) = self.fill {
             switch(
                 "fill",
-                self.mips && on,
+                mips && on && !effective.fill_off,
                 &mut line.fill_off,
                 "Choose whether to fill colour behind transparency.",
             );
         }
-        if let Some(on) = self.compress {
-            switch(
-                "use",
-                on,
-                &mut line.compress_off,
-                "Choose whether to compress uncompressed textures.",
+        if self.compress.is_some() {
+            use_part(
+                ui,
+                "compression",
+                &mut line.compress,
+                "On works even when the main window has compression off.",
             );
         }
     }

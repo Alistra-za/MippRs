@@ -204,28 +204,44 @@ fn fill_facts(scan: &mut Scan, headers: &mut [Option<Header>], s: &Settings, rep
     }
 }
 
-fn parts(s: &mut Settings, c: &Control, entries: &[(String, Entry)]) -> Result<(), String> {
-    for (switch, name, used) in [
-        (&mut s.mips, "mipmaps", entries.iter().any(|(_, e)| e.mips)),
-        (
-            &mut s.resize,
-            "smaller textures",
-            entries.iter().any(|(_, e)| e.resized),
-        ),
-        (
-            &mut s.compress,
-            "compressed textures",
-            entries.iter().any(|(_, e)| e.compressed),
-        ),
+fn parts(
+    s: &mut Settings,
+    c: &Control,
+    previous: &HashMap<String, Entry>,
+    facts: &[Fact],
+    edits: &[Edit],
+) -> Result<bool, String> {
+    let mut mips = false;
+    let mut resize = false;
+    let mut compress = false;
+    let matcher = rules::Matcher::new(&s.rules).map_err(|bad| bad.message)?;
+    for (fact, edit) in facts.iter().zip(edits) {
+        let Some(old) = previous.get(&fact.path) else {
+            continue;
+        };
+        if !fact.named || excluded(fact, s) || fact.levels.is_empty() {
+            continue;
+        }
+        let line = matcher.effective(fact, fact.primary.unwrap_or(Type::Colour));
+        mips |= old.mips && edit.mips.is_none() && !line.mips.unwrap_or(s.mips);
+        resize |= old.resized && edit.to.is_none() && !line.resize.unwrap_or(s.resize);
+        compress |= old.compressed && !edit.compress && !line.compress.unwrap_or(s.compress);
+    }
+    let mut changed = false;
+    for (switch, name, lost) in [
+        (&mut s.mips, "mipmaps", mips),
+        (&mut s.resize, "smaller textures", resize),
+        (&mut s.compress, "compressed textures", compress),
     ] {
-        if !*switch && used {
+        if !*switch && lost {
             *switch = c.ask(
                 format!("This removes the {name} from your last run. Keep them too?"),
                 &["Keep", "Remove", "Cancel"],
             )? == 0;
+            changed |= *switch;
         }
     }
-    Ok(())
+    Ok(changed)
 }
 
 struct Inputs<'a> {
@@ -336,8 +352,6 @@ pub(super) fn build(
     report: &mut Report,
 ) -> Result<Plan, String> {
     fill_facts(&mut scan, &mut headers, s, report);
-    let entries = out.entries();
-    parts(s, c, &entries)?;
     c.phase("Planning edits", 0, 0);
     let facts: Vec<_> = scan
         .found
@@ -345,7 +359,10 @@ pub(super) fn build(
         .map(|t| std::mem::replace(&mut t.fact, Fact::unread()))
         .collect();
     let mut edits = rules::plan(s, &facts).map_err(|bad| bad.message)?;
-    let mut previous: HashMap<_, _> = entries.into_iter().collect();
+    let mut previous: HashMap<_, _> = out.entries().into_iter().collect();
+    if !previous.is_empty() && parts(s, c, &previous, &facts, &edits)? {
+        edits = rules::plan(s, &facts).map_err(|bad| bad.message)?;
+    }
     let inputs = Inputs {
         found: &scan.found,
         headers: &headers,

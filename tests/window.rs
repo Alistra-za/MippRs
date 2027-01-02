@@ -15,7 +15,7 @@ use egui_kittest::{
 use mipprs::config::Config;
 use mipprs::mods;
 use mipprs::settings::{
-    built_in_rules, Kind, Line, Match, Max, Preset, Quality, RuleMips, Settings, Type,
+    built_in_rules, Kind, Line, Match, Max, MipMode, Preset, Quality, Settings, Type,
 };
 use mipprs::window::{look, App, Available, Runner, Screen, Status};
 
@@ -448,7 +448,7 @@ fn all_parts_are_shown() {
     checked(&h, "Fill colour behind transparency", true);
     checked(&h, "Compress uncompressed textures", false);
     let mut h = rules(trial.app(Available::ALL));
-    for name in ["All types bake", "All types fill", "All types use"] {
+    for name in ["All types bake", "All types fill", "All types compression"] {
         h.get_by_label(name);
     }
     trial.fake.0.borrow_mut().status = Some(question());
@@ -1033,7 +1033,9 @@ fn a_broken_config_offers_try_again_and_is_kept() {
 }
 
 fn rules(app: App) -> Window {
-    builder().build_ui_state(|ui, app| app.rules_ui(ui), app)
+    builder()
+        .with_size([960., 640.])
+        .build_ui_state(|ui, app| app.rules_ui(ui), app)
 }
 
 fn edit(h: &mut Window, name: &str, text: &str) {
@@ -1052,6 +1054,82 @@ fn choose(h: &mut Window, name: &str, option: &str) {
     click(h, name);
     h.get_by_role(Role::ListBox).get_by_label(option).click();
     h.run();
+}
+
+#[test]
+fn all_textures_stays_last_and_switches_work_by_mouse_and_keyboard() {
+    let trial = Trial::new();
+    let mut h = rules(trial.ready());
+    h.get_by_role_and_label(Role::Button, "All textures")
+        .click();
+    h.run();
+    assert!(h.query_by_label("Match by").is_none());
+    for name in ["Move up", "Move down", "Remove rule"] {
+        assert!(h.get_by_label(name).accesskit_node().is_disabled());
+    }
+    edit(&mut h, "Display name", "Everywhere");
+    edit(&mut h, "Note", "For all paths");
+    for name in [
+        "All types resize",
+        "All types mips",
+        "All types compression",
+    ] {
+        value(&h, name, "Default");
+        tab_to(&mut h, name);
+        press(&mut h, Key::Enter);
+        press(&mut h, Key::ArrowDown);
+        press(&mut h, Key::Enter);
+        value(&h, name, "On");
+        choose(&mut h, name, "Off");
+        value(&h, name, "Off");
+    }
+    choose(&mut h, "All types resize", "On");
+    click(&mut h, "Skin");
+    let alpha = |h: &Window, name| text_in(h, h.get_by_label(name).rect()).fallback_color.a();
+    assert_eq!(alpha(&h, "Colour max"), 255);
+    assert_eq!(alpha(&h, "Colour build"), 115);
+    for name in ["Colour resize", "Colour mips", "Colour compression"] {
+        assert_eq!(alpha(&h, name), 255);
+    }
+    choose(&mut h, "Colour resize", "Off");
+    choose(&mut h, "Colour mips", "On");
+    assert_eq!(alpha(&h, "Colour max"), 115);
+    assert_eq!(alpha(&h, "Colour build"), 255);
+    choose(&mut h, "Colour fill", "Off");
+    assert_eq!(alpha(&h, "Colour fill"), 115);
+    choose(&mut h, "Colour fill", "Default");
+    assert_eq!(alpha(&h, "Colour fill"), 255);
+    click(&mut h, "Everywhere");
+    assert_eq!(
+        h.state().config.settings.rules.last().unwrap().note,
+        "For all paths"
+    );
+    click(&mut h, "Restore built-in rules");
+    assert_eq!(h.state().config.settings.rules, built_in_rules());
+}
+
+#[test]
+fn rule_count_ignores_an_all_textures_line_with_only_defaults() {
+    let trial = Trial::new();
+    let mut h = trial.window();
+    let all = h.state_mut().config.settings.rules.last_mut().unwrap();
+    all.name = "Everywhere".into();
+    all.lines.push(Line {
+        ty: Some(Type::Colour),
+        ..Line::default()
+    });
+    h.run();
+    h.get_by_label("Edit rules (5)");
+    h.state_mut()
+        .config
+        .settings
+        .rules
+        .last_mut()
+        .unwrap()
+        .lines[1]
+        .compress = Some(false);
+    h.run();
+    h.get_by_label("Edit rules (6)");
 }
 
 #[test]
@@ -1089,7 +1167,7 @@ fn a_new_rule_tops_its_group_and_is_selected() {
     click(&mut h, "+ New rule");
     let s = &h.state().config.settings;
     assert_eq!(h.state().selected, 1);
-    assert_eq!(s.rules.len(), 7);
+    assert_eq!(s.rules.len(), 8);
     assert_eq!(s.rules[1].matches, Match::TexturePath(String::new()));
     assert_eq!(s.rules[1].lines, [Line::default()]);
     assert_eq!(s.rules[2].shown(), "Face tints");
@@ -1155,7 +1233,7 @@ fn name_and_note_are_shown() {
 fn default_and_off_only() {
     let trial = Trial::new();
     let mut h = rules(trial.ready());
-    for name in ["All types use", "All types fill", "All types bake"] {
+    for name in ["All types fill", "All types bake"] {
         value(&h, name, "Default");
         click(&mut h, name);
         let list = h.get_by_role(Role::ListBox);
@@ -1167,8 +1245,8 @@ fn default_and_off_only() {
     }
     choose(&mut h, "All types build", "Rebuild");
     let line = &h.state().config.settings.rules[0].lines[0];
-    assert!(line.compress_off && line.fill_off && line.bake_off);
-    assert_eq!(line.mips, Some(RuleMips::Rebuild));
+    assert!(line.fill_off && line.bake_off);
+    assert_eq!(line.build, Some(MipMode::Rebuild));
 }
 
 #[test]
@@ -1205,10 +1283,10 @@ fn off_parts_are_marked_and_editable() {
     h.run();
     h.get_by_label("Mips (off)");
     h.get_by_label("Resize");
-    choose(&mut h, "All types build", "Leave");
+    choose(&mut h, "All types mips", "Off");
     assert_eq!(
         h.state().config.settings.rules[0].lines[0].mips,
-        Some(RuleMips::Leave)
+        Some(false)
     );
 }
 
@@ -1219,14 +1297,28 @@ fn rule_columns_line_up_with_long_values() {
     app.config.settings.rules[0].lines.push(Line {
         ty: Some(Type::Complex),
         max: Some(Max::QuarterOwn),
-        mips: Some(RuleMips::Add),
+        build: Some(MipMode::Add),
         ..Line::default()
     });
     let mut h = rules(app);
-    for heading in ["Type", "Max", "Min", "Build", "Bake", "Fill", "Use"] {
-        let left = h.get_by_label(heading).rect().left();
+    let uses = h
+        .get_all_by_label("Use")
+        .map(|n| n.rect().left())
+        .collect::<Vec<_>>();
+    let left_of = |label| h.get_by_label(label).rect().left();
+    for (field, left) in [
+        ("type", left_of("Type")),
+        ("resize", uses[0]),
+        ("max", left_of("Max")),
+        ("min", left_of("Min")),
+        ("mips", uses[1]),
+        ("build", left_of("Build")),
+        ("bake", left_of("Bake")),
+        ("fill", left_of("Fill")),
+        ("compression", uses[2]),
+    ] {
         for ty in ["All types", "Complex material"] {
-            let name = format!("{ty} {}", heading.to_lowercase());
+            let name = format!("{ty} {field}");
             let rect = h.get_by_label(&name).rect();
             assert!(
                 (rect.left() - left).abs() < 1.,
@@ -1360,10 +1452,9 @@ fn missing_parts_have_no_columns() {
         "Compression",
         "Bake",
         "Fill",
-        "Use",
         "All types bake",
         "All types fill",
-        "All types use",
+        "All types compression",
     ] {
         assert!(h.query_by_label_contains(word).is_none(), "{word}");
     }
@@ -1412,7 +1503,7 @@ fn main_pictures() {
         assert_eq!(image.dimensions(), (760, 720));
         image.save(dir.join(file)).unwrap();
     }
-    let mut h = builder().wgpu().build_ui_state(
+    let mut h = builder().with_size([960., 640.]).wgpu().build_ui_state(
         |ui, app| {
             ui.painter()
                 .rect_filled(ui.ctx().content_rect(), 0., ui.visuals().panel_fill);

@@ -323,6 +323,133 @@ fn parallax_can_be_a_quarter_of_the_resized_colour() {
 }
 
 #[test]
+fn each_switch_uses_the_first_explicit_value() {
+    let mut s = Settings {
+        rules: vec![rule(Match::Kind(Kind::Clutter)), rule(Match::All)],
+        ..Settings::default()
+    };
+    let fact = Fact {
+        kinds: [Kind::Clutter].into(),
+        levels: vec![(4096, 4096), (2048, 2048)],
+        compressible: true,
+        ..texture(Colour, 4096)
+    };
+    for (specific, all, main, expected) in [
+        (None, None, false, false),
+        (None, None, true, true),
+        (None, Some(true), false, true),
+        (None, Some(false), true, false),
+        (Some(true), Some(false), false, true),
+        (Some(false), Some(true), true, false),
+        (Some(true), None, false, true),
+        (Some(false), None, true, false),
+    ] {
+        s.resize = main;
+        s.mips = main;
+        s.compress = main;
+        for (r, value) in s.rules.iter_mut().zip([specific, all]) {
+            r.lines[0] = Line {
+                resize: value,
+                mips: value,
+                compress: value,
+                ..Line::default()
+            };
+        }
+        let e = edit(&s, &fact);
+        assert_eq!(
+            (e.to, e.mips.is_some(), e.compress),
+            (expected.then_some((2048, 2048)), expected, expected),
+            "{specific:?}, {all:?}, {main}"
+        );
+    }
+}
+
+#[test]
+fn skin_inherits_normal_compression_and_the_exact_line_replaces_all_types() {
+    let mut s = Settings::default();
+    let all = s.rules.last_mut().unwrap();
+    all.lines[0].mips = Some(false);
+    all.lines.push(Line {
+        ty: Some(Normal),
+        compress: Some(true),
+        ..Line::default()
+    });
+    for ty in [Colour, Normal, Shine] {
+        let fact = Fact {
+            kinds: [Kind::Skin].into(),
+            compressible: true,
+            ..texture(ty, 512)
+        };
+        let e = edit(&s, &fact);
+        assert_eq!((e.compress, e.mips.is_some()), (ty == Normal, ty == Normal));
+    }
+}
+
+#[test]
+fn only_parallax_resizes_against_the_unchanged_colour() {
+    let mut s = Settings::default();
+    s.rules.last_mut().unwrap().lines.push(Line {
+        ty: Some(Parallax),
+        resize: Some(true),
+        max: Some(HalfOfColour),
+        ..Line::default()
+    });
+    let colour = texture(Colour, 4096);
+    let mut map = texture(Parallax, 8192);
+    map.colours.push(colour.path.clone());
+    let edits = plan(&s, &[map, colour]).unwrap();
+    assert_eq!(edits[0].to, Some((2048, 2048)));
+    assert_eq!(edits[1].to, None);
+}
+
+#[test]
+fn all_textures_supplies_individual_fields_but_cannot_override_protection() {
+    let mut s = Settings {
+        mips: false,
+        ..Settings::default()
+    };
+    s.rules.last_mut().unwrap().lines[0] = Line {
+        resize: Some(true),
+        max: Some(Side(512)),
+        min: Some(1024),
+        mips: Some(true),
+        build: Some(MipMode::Rebuild),
+        compress: Some(true),
+        bake_off: true,
+        ..Line::default()
+    };
+    let mut f = Fact {
+        kinds: [Kind::Untouched].into(),
+        levels: chain((4096, 4096)),
+        compressible: true,
+        alpha: AlphaUse::Blend,
+        ..texture(Colour, 4096)
+    };
+    assert!(!edit(&s, &f).changes());
+    f.kinds.clear();
+    let mut specific = rule(Match::Texture(f.path.clone()));
+    specific.lines[0].fill_off = true;
+    s.rules.insert(0, specific);
+    let e = edit(&s, &f);
+    assert_eq!(e.to, Some((1024, 1024)));
+    assert!(e.compress);
+    assert_eq!(
+        e.mips,
+        Some(Mips {
+            rebuild: true,
+            bake: false,
+            fill: false
+        })
+    );
+    let mut map = texture(Rmaos, 4096);
+    map.has_normal = true;
+    map.pbr = true;
+    assert!(!edit(&s, &map).mips.unwrap().bake);
+    s.pbr = false;
+    assert!(!edit(&s, &map).changes());
+}
+
+#[test]
 fn a_rule_line_overrides_only_what_it_sets() {
     let mut r = rule(Match::TexturePath("**".into()));
     r.lines[0].max = Some(Side(512));
@@ -338,12 +465,12 @@ fn a_rule_line_overrides_only_what_it_sets() {
     assert_eq!(e.to, Some((1024, 1024)));
     assert!(e.mips.unwrap().rebuild);
     s.rules[0].lines[0].min = Some(256);
-    s.rules[0].lines[0].mips = Some(RuleMips::Add);
+    s.rules[0].lines[0].build = Some(MipMode::Add);
     let e = edit(&s, &fact);
     assert_eq!(e.to, Some((512, 512)));
     assert!(!e.mips.unwrap().rebuild);
     s.mip_mode = MipMode::Add;
-    s.rules[0].lines[0].mips = Some(RuleMips::Rebuild);
+    s.rules[0].lines[0].build = Some(MipMode::Rebuild);
     assert!(edit(&s, &fact).mips.unwrap().rebuild);
 }
 
@@ -362,9 +489,9 @@ fn mountains_stay_at_4096_when_everything_halves() {
 }
 
 #[test]
-fn switched_off_parts_ignore_rules() {
+fn sizes_and_build_do_not_turn_parts_on() {
     let mut r = rule(Match::TexturePath("**".into()));
-    r.lines[0].mips = Some(RuleMips::Rebuild);
+    r.lines[0].build = Some(MipMode::Rebuild);
     r.lines[0].max = Some(HalfOwn);
     let s = Settings {
         mips: false,
@@ -402,7 +529,7 @@ fn missing_mips() {
     assert!(edit(&s, &fact).mips.unwrap().rebuild);
     assert!(edit(&s, &texture(Colour, 1)).mips.is_none());
     s.rules = vec![rule(Match::TexturePath("**".into()))];
-    s.rules[0].lines[0].mips = Some(RuleMips::Leave);
+    s.rules[0].lines[0].mips = Some(false);
     assert!(edit(&s, &texture(Colour, 256)).mips.is_none());
 }
 
@@ -676,7 +803,7 @@ fn several_types_take_the_larger_size() {
         Line {
             ty: Some(Parallax),
             max: Some(Side(512)),
-            compress_off: true,
+            compress: Some(false),
             ..Line::default()
         },
         Line {
@@ -708,8 +835,8 @@ fn several_types_take_the_larger_size() {
 fn the_primary_type_is_the_slots_not_the_enums() {
     let mut r = rule(Match::TexturePath("**".into()));
     r.lines[0].ty = Some(PbrColour);
-    r.lines[0].compress_off = true;
-    r.lines[0].mips = Some(RuleMips::Leave);
+    r.lines[0].compress = Some(false);
+    r.lines[0].mips = Some(false);
     let s = Settings {
         compress: true,
         rules: vec![r],

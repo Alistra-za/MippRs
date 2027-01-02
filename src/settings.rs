@@ -166,13 +166,6 @@ impl Quality {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum RuleMips {
-    Leave,
-    Add,
-    Rebuild,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Preset {
     MakeMipmaps,
     MipmapsCompress,
@@ -198,6 +191,7 @@ pub enum Match {
     TexturePath(String),
     MeshPath(String),
     Kind(Kind),
+    All,
 }
 
 impl Match {
@@ -206,19 +200,49 @@ impl Match {
             Self::Texture(_) => 0,
             Self::TexturePath(_) | Self::MeshPath(_) => 1,
             Self::Kind(_) => 2,
+            Self::All => 3,
         }
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct Line {
     pub ty: Option<Type>,
+    pub resize: Option<bool>,
     pub max: Option<Max>,
     pub min: Option<u32>,
-    pub mips: Option<RuleMips>,
+    pub mips: Option<bool>,
+    pub build: Option<MipMode>,
     pub bake_off: bool,
     pub fill_off: bool,
-    pub compress_off: bool,
+    pub compress: Option<bool>,
+}
+
+impl Line {
+    fn has_settings(&self) -> bool {
+        *self
+            != Self {
+                ty: self.ty,
+                ..Self::default()
+            }
+    }
+
+    pub(crate) fn with_defaults(self, all: Option<&Rule>, ty: Option<Type>) -> Self {
+        let Some(d) = all.and_then(|rule| rule.line(ty)) else {
+            return self;
+        };
+        Self {
+            ty: self.ty,
+            resize: self.resize.or(d.resize),
+            max: self.max.or(d.max),
+            min: self.min.or(d.min),
+            mips: self.mips.or(d.mips),
+            build: self.build.or(d.build),
+            bake_off: self.bake_off || d.bake_off,
+            fill_off: self.fill_off || d.fill_off,
+            compress: self.compress.or(d.compress),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -242,12 +266,20 @@ impl PartialEq for Rule {
 }
 
 impl Rule {
+    pub(crate) fn line(&self, ty: Option<Type>) -> Option<&Line> {
+        self.lines
+            .iter()
+            .find(|l| l.ty == ty)
+            .or_else(|| self.lines.iter().find(|l| l.ty.is_none()))
+    }
+
     pub fn shown(&self) -> String {
         if !self.name.is_empty() {
             return self.name.clone();
         }
         match &self.matches {
             Match::Kind(kind) => kind.label().into(),
+            Match::All => "All textures".into(),
             Match::Texture(path) | Match::TexturePath(path) | Match::MeshPath(path) => {
                 if path.is_empty() {
                     "New rule".into()
@@ -397,6 +429,13 @@ impl Settings {
         self.rules.sort_by_key(|rule| rule.matches.group());
     }
 
+    pub(crate) fn rule_count(&self) -> usize {
+        self.rules
+            .iter()
+            .filter(|rule| rule.matches != Match::All || rule.lines.iter().any(Line::has_settings))
+            .count()
+    }
+
     pub fn bakes_shown(&self) -> bool {
         self.pbr || self.complex
     }
@@ -443,10 +482,18 @@ pub fn built_in_rules() -> Vec<Rule> {
             Kind::Untouched,
             vec![Line {
                 max: Some(Max::NoLimit),
-                mips: Some(RuleMips::Leave),
-                compress_off: true,
+                mips: Some(false),
+                compress: Some(false),
                 ..Line::default()
             }],
         ),
+        Rule {
+            source: None,
+            built_in: Some("all".into()),
+            name: String::new(),
+            note: String::new(),
+            matches: Match::All,
+            lines: vec![Line::default()],
+        },
     ]
 }

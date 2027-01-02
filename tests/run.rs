@@ -2,6 +2,7 @@ mod kit;
 use kit::*;
 use mipprs::rules::Skip;
 use mipprs::run::Worker;
+use mipprs::settings::{Line, Match, Type};
 use mipprs::window::{Runner, Status};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -88,6 +89,59 @@ fn turning_a_part_off_asks() {
     g.answer("mipmaps", 1);
     assert!(!g.out(A).exists());
     g.run();
+}
+
+#[test]
+fn compress_only_normals_and_repeat_without_a_question() {
+    let mut g = Game::new();
+    g.s.mips = false;
+    write(g.high().join(A), dds(128));
+    write(g.low().join(B), dds(128));
+    write(g.low().join("meshes/a.nif"), mesh(&[A, B]));
+    fs::remove_file(g.low().join("meshes/b.nif")).unwrap();
+    g.s.rules.last_mut().unwrap().lines.push(Line {
+        ty: Some(Type::Normal),
+        compress: Some(true),
+        ..Line::default()
+    });
+    assert!(g.run().starts_with("1 texture changed"));
+    assert!(!g.out(A).exists());
+    assert!(fs::metadata(g.out(B)).unwrap().len() < dds(128).len() as u64);
+    assert!(g
+        .report()
+        .contains("Mipmaps off (Add) | Resize off | Compress off, on in rules"));
+    assert!(g.run().starts_with("0 textures changed"));
+    g.s.rules.last_mut().unwrap().lines.pop();
+    g.answer("compressed textures", 1);
+    assert!(!g.out(B).exists());
+}
+
+#[test]
+fn ask_only_for_previous_results_that_lose_a_part() {
+    let mut g = Game::new();
+    g.run();
+    g.s.mips = false;
+    g.s.rules.last_mut().unwrap().lines[0].mips = Some(true);
+    assert!(g.run().starts_with("0 textures changed"));
+    assert!(g.report().contains("Mipmaps off, on in rules"));
+    write(g.high().join(A), dds(4));
+    g.run();
+    assert!(!g.out(A).exists());
+    write(g.high().join(A), dds(32));
+    g.run();
+    g.s.rules.last_mut().unwrap().lines[0].mips = None;
+    g.s.rules[0].matches = Match::Texture(A.into());
+    g.s.rules[0].lines[0].mips = Some(true);
+    g.answer("mipmaps", 0);
+    assert!(g.out(B).exists());
+    g.answer("mipmaps", 1);
+    assert!(g.out(A).exists());
+    assert!(!g.out(B).exists());
+    assert!(g.run().starts_with("0 textures changed"));
+    g.s.rules[0].lines[0].mips = None;
+    write(g.high().join(A), b"broken");
+    g.run();
+    assert!(g.out(A).exists());
 }
 
 #[test]

@@ -34,7 +34,9 @@ fn no_file_gives_defaults_and_first_save_round_trips() {
         assert!(text.contains(part), "{part} missing from {text}");
     }
     assert_fast_encoding(&text);
-    assert_eq!(text.matches("[[rule]]").count(), 5);
+    assert_eq!(text.matches("[[rule]]").count(), 6);
+    assert!(text.contains("all = true"));
+    assert!(text.contains("resize, mips and compress"));
     assert_eq!(Config::load(&path).unwrap().settings, Settings::default());
     config.save().unwrap();
     assert_eq!(fs::read_to_string(path).unwrap(), text);
@@ -156,11 +158,11 @@ fn every_value_round_trips() {
         };
         settings.sizes.insert(ty, Sizes { max, min: 64 });
     }
-    for (matches, mips) in [
-        (Match::Texture("a.dds".into()), RuleMips::Add),
-        (Match::TexturePath("a/**".into()), RuleMips::Leave),
-        (Match::MeshPath("b/**".into()), RuleMips::Rebuild),
-        (Match::Kind(Kind::Weapons), RuleMips::Add),
+    for (matches, build) in [
+        (Match::Texture("a.dds".into()), MipMode::Add),
+        (Match::TexturePath("a/**".into()), MipMode::Add),
+        (Match::MeshPath("b/**".into()), MipMode::Rebuild),
+        (Match::Kind(Kind::Weapons), MipMode::Add),
     ] {
         settings.rules.push(Rule {
             name: "Name".into(),
@@ -169,18 +171,22 @@ fn every_value_round_trips() {
                 ty: Some(Type::Feature1),
                 max: Some(Max::SameAsColour),
                 min: Some(512),
-                mips: Some(mips),
+                resize: Some(true),
+                mips: Some(false),
+                build: Some(build),
                 bake_off: true,
                 fill_off: true,
-                compress_off: true,
+                compress: Some(false),
             }],
             ..rule(matches)
         });
     }
+    settings.rules.push(built_in_rules().pop().unwrap());
+    settings.rules.last_mut().unwrap().lines[0].compress = Some(true);
     config.settings = settings.clone();
     config.save().unwrap();
     let text = fs::read_to_string(&path).unwrap();
-    assert!(text.contains("type = \"feature-1\", max = \"colour\", min = 512, mips = \"rebuild\", bake = false, fill = false, compress = false"));
+    assert!(text.contains("type = \"feature-1\", resize = true, max = \"colour\", min = 512, mips = false, build = \"rebuild\", bake = false, fill = false, compress = false"));
     assert_eq!(Config::load(&path).unwrap().settings, settings);
 
     settings = config.settings.clone();
@@ -247,7 +253,7 @@ fn edits_survive_different_table_spellings() {
         s.rules.swap(0, 1);
         s.rules[0].matches = Match::TexturePath("one.dds".into());
         s.rules[1].matches = Match::MeshPath("armor/**".into());
-        s.rules.push(rule(Match::Kind(Kind::Grass)));
+        s.rules.insert(2, rule(Match::Kind(Kind::Grass)));
         let expected = s.clone();
         config.save().unwrap();
         let saved = fs::read_to_string(&path).unwrap();
@@ -311,17 +317,17 @@ line = [{type='all', mips = "leave"}] # unchanged
     let mut config = Config::load(&path).unwrap();
     config.settings.mips = false;
     config.save().unwrap();
-    assert_eq!(
-        fs::read_to_string(&path).unwrap(),
-        original.replace("enabled = true", "enabled = false")
-    );
-    config.settings.rules[0].lines[0].mips = Some(RuleMips::Rebuild);
+    let expected = original
+        .replace("enabled = true", "enabled = false")
+        .replace("\"leave\"", "false");
+    assert!(fs::read_to_string(&path).unwrap().starts_with(&expected));
+    config.settings.rules[0].lines[0].build = Some(MipMode::Rebuild);
     config.save().unwrap();
-    assert_eq!(
-        fs::read_to_string(&path).unwrap(),
-        original
-            .replace("enabled = true", "enabled = false")
-            .replace("leave", "rebuild")
+    let saved = fs::read_to_string(&path).unwrap();
+    assert!(
+        saved
+            .starts_with(&expected.replace("mips = false}", "mips = false, build = \"rebuild\" }")),
+        "{saved}"
     );
     config.settings.rules[0].matches = Match::Texture("one.dds".into());
     config.save().unwrap();
@@ -341,7 +347,9 @@ fn comments_in_rules_survive() {
     let mut config = Config::load(&path).unwrap();
     config.settings.profile = "Winter".into();
     config.save().unwrap();
-    assert!(fs::read_to_string(&path).unwrap().contains(empty));
+    assert!(fs::read_to_string(&path)
+        .unwrap()
+        .contains("# no exceptions"));
 
     let block = |id: &str, kind: &str| {
         format!("# {id}\n[[rule]]\nkind = '{kind}'\nline = [\n  {{ type = 'normal', max = 512, min = 128 }}, # {id} cap\n]\n")
@@ -352,8 +360,11 @@ fn comments_in_rules_survive() {
     fs::write(&path, format!("{a}{b}{c}")).unwrap();
     config.reload().unwrap();
     config.settings.rules[0].lines[0].min = Some(256);
-    config.settings.rules.rotate_right(1);
-    config.settings.rules.push(rule(Match::Kind(Kind::Hair)));
+    config.settings.rules[..3].rotate_right(1);
+    config
+        .settings
+        .rules
+        .insert(3, rule(Match::Kind(Kind::Hair)));
     config.save().unwrap();
     let text = fs::read_to_string(&path).unwrap();
     let a = a.replace("128", "256");
@@ -371,14 +382,19 @@ fn comments_in_rules_survive() {
     config.settings.rules.swap(0, 1);
     config.save().unwrap();
     let twin = twin.replace("128", "64");
-    assert_eq!(fs::read_to_string(&path).unwrap(), format!("{twin}{a}"));
-    config.settings.rules.pop();
+    assert!(fs::read_to_string(&path)
+        .unwrap()
+        .starts_with(&format!("{twin}{a}")));
+    config.settings.rules.remove(1);
     config.save().unwrap();
-    assert_eq!(fs::read_to_string(&path).unwrap(), twin);
-    config.settings.rules.clear();
+    assert!(fs::read_to_string(&path).unwrap().starts_with(&twin));
+    config.settings.rules.remove(0);
     config.save().unwrap();
     assert!(!fs::read_to_string(&path).unwrap().contains("twin"));
-    assert!(Config::load(&path).unwrap().settings.rules.is_empty());
+    assert_eq!(
+        Config::load(&path).unwrap().settings.rules,
+        [built_in_rules().pop().unwrap()]
+    );
 
     let lines = "[[rule]]\nkind='skin'\nline = [\n # A\n {type='normal', max=256},\n # B\n {type='colour', max=512},\n]\n";
     fs::write(&path, lines).unwrap();
@@ -417,7 +433,7 @@ line = [{type="all", max=1024}]
             .settings
             .rules
             .iter()
-            .map(|r| r.source.unwrap())
+            .filter_map(|r| r.source)
             .collect::<Vec<_>>(),
         [2, 1, 3, 0]
     );
@@ -518,7 +534,7 @@ fn errors_name_the_line() {
             "false",
         ),
         (
-            "[[rule]]\nkind='skin'\nline=[{type='all', compress=true}]",
+            "[[rule]]\nkind='skin'\nline=[{type='all', compress='off'}]",
             3,
             "false",
         ),
@@ -586,7 +602,7 @@ fn an_outside_edit_is_noticed() {
 }
 
 #[test]
-fn missing_keys_take_defaults_and_no_rule_means_none() {
+fn missing_keys_take_defaults_and_no_rule_means_only_all_textures() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("mippr.toml");
     fs::write(
@@ -596,14 +612,17 @@ fn missing_keys_take_defaults_and_no_rule_means_none() {
     .unwrap();
     let mut expected = Settings {
         pbr: false,
-        rules: vec![],
+        rules: vec![built_in_rules().pop().unwrap()],
         ..Settings::default()
     };
     expected.sizes.get_mut(&Type::Cubemap).unwrap().max = Max::HalfOwn;
     let mut config = Config::load(&path).unwrap();
     assert_eq!(config.settings, expected);
     config.settings.profile = "new".into();
-    config.settings.rules.push(rule(Match::Kind(Kind::Skin)));
+    config
+        .settings
+        .rules
+        .insert(0, rule(Match::Kind(Kind::Skin)));
     config.save().unwrap();
     assert_eq!(Config::load(&path).unwrap().settings, config.settings);
 }
@@ -639,5 +658,76 @@ fn windows_text_files_stay_readable() {
         config.settings.rules[0].note = note.into();
         config.save().unwrap();
         assert_eq!(Config::load(&path).unwrap().settings, config.settings);
+    }
+}
+
+#[test]
+fn old_rule_spellings_keep_the_same_plan_and_comments() {
+    use mipprs::rules::{plan, Fact};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mippr.toml");
+    let fact = Fact {
+        path: "textures/test.dds".into(),
+        primary: Some(Type::Colour),
+        types: [Type::Colour].into(),
+        levels: vec![(512, 512)],
+        compressible: true,
+        ..Fact::default()
+    };
+    for (old, mode, expected, new) in [
+        ("leave", "add", None, "mips = false"),
+        ("add", "rebuild", Some(false), "build = 'add'"),
+        ("rebuild", "add", Some(true), "build = 'rebuild'"),
+    ] {
+        fs::write(&path, format!("[mipmaps]\nmode = '{mode}'\n[compress]\nenabled = true\n[[rule]]\ntexture_path = '**' # path\n[[rule.line]]\n# choice\nmips = '{old}' # mips\ncompress = false # raw\n")).unwrap();
+        let mut config = Config::load(&path).unwrap();
+        for _ in 0..2 {
+            for enabled in [true, false] {
+                let mut s = config.settings.clone();
+                s.mips = enabled;
+                let edits = plan(&s, std::slice::from_ref(&fact)).unwrap();
+                assert_eq!(
+                    edits[0].mips.map(|m| m.rebuild),
+                    expected.filter(|_| enabled)
+                );
+                assert!(!edits[0].compress);
+            }
+            config.save().unwrap();
+            config.reload().unwrap();
+        }
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(
+            saved.contains(&format!("# choice\n{new} # mips\ncompress = false # raw")),
+            "{saved}"
+        );
+        assert!(saved.contains("# path"));
+        assert_eq!(
+            config.settings.rules.last().unwrap().shown(),
+            "All textures"
+        );
+    }
+}
+
+#[test]
+fn all_textures_is_unique_and_has_a_fixed_match() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mippr.toml");
+    fs::write(&path, "[[rule]]\nall=true\n[[rule]]\nkind='hair'").unwrap();
+    let mut config = Config::load(&path).unwrap();
+    assert_eq!(config.settings.rules[1], built_in_rules().pop().unwrap());
+    config.save().unwrap();
+    config.reload().unwrap();
+    assert_eq!(config.settings.rules[1].matches, Match::All);
+    for (text, expected) in [
+        ("[[rule]]\nall=true\n[[rule]]\nall=true", 4),
+        ("[[rule]]\nbuilt_in='all'\nkind='skin'", 3),
+        ("[[rule]]\nall=false", 2),
+    ] {
+        fs::write(&path, text).unwrap();
+        let err = Config::load(&path).unwrap_err();
+        assert!(
+            matches!(err, ConfigError::Line { line, .. } if line == expected),
+            "{err}"
+        );
     }
 }

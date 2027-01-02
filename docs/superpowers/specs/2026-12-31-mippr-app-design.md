@@ -108,7 +108,7 @@ Order: make mips, then resize, then compress. Each part has its own switch. Kept
 - Cubemaps get no new mips until Tessalith can make them; they are listed.
 
 **Resize.** Max and min per type.
-- *Max* limits the long side: No limit, 8192 to 256, half or quarter of its own size, same as, half or a quarter of the colour texture of its set (after that one's resize; the largest if there are several). No colour found: the size stays.
+- *Max* limits the long side. It offers No limit, 8192 to 256, half or quarter of its own size, or the same as, half or a quarter of the colour texture of its set. Use the largest colour after resizing, counting an unchanged colour at its original size. Without a colour the size stays.
 - *Min* protects the short side: a level is dropped only while the new short side stays at or above it. 4096x256 with min 256 stays as it is.
 - Sizes only go down, by whole mip levels, and block formats keep sides that are multiples of 4.
 - With mipmaps off, only sizes the file holds are used; others are listed. With mipmaps on, missing levels are made first, so such a file can shrink too.
@@ -134,7 +134,7 @@ The author's mips are compressed as they are, or the rebuilt ones with *Rebuild 
 
 Worst BC7 file with Fast: -2.35 dB. BC1 and BC3 have no separate Max. Times at Tessalith `8d7e16689`. Measured by SDC Main (Tessalith, `docs/superpowers/plans/2027-01-01-mip-edit-timing.md`), PSNR only; nobody has compared pictures.
 
-The main window shows the setting. *Default* is the general default, but the preset *Make mipmaps* selects *Fast*, so a first start shows Fast (owner, relayed by SDC Main, 2027-01-01). *Make mipmaps and compress textures* selects Default. The Resize presets encode nothing and leave the setting alone; changing it there keeps the preset, in the two mipmap presets it turns the preset into Custom. (Calls)
+The main window shows the setting. *Default* is the general default, but the preset *Make mipmaps* selects *Fast*, so a first start shows Fast (owner, relayed by SDC Main, 2027-01-01). *Make mipmaps and compress textures* selects Default. The Resize presets leave the setting alone. A rule can still turn on mipmaps or compression and use that quality. Changing quality keeps a Resize preset and turns a mipmap preset into Custom. (Calls)
 
 **Several files at once:** the run works on 4 textures at a time (6.1 s with Fast, six gain almost nothing), with a limit on memory as `sdc mip` has it: 1 GiB by estimate, Tessalith Note XF. A texture with transparent texels under blend or cutout needs about 40 bytes per texel, the rest runs in strips. Each file is read whole when its turn comes, never the header first and the rest later. `threads` in the toml stays the limit on cores.
 
@@ -146,7 +146,7 @@ The main window shows the setting. *Default* is the general default, but the pre
 | **Make mipmaps** (default) | add missing | off | off | Fast |
 | Make mipmaps and compress textures | add missing | on | off | Default |
 | Resize: Quality, Balanced, Performance | off | off | on | unchanged |
-| Custom | any change to mips, compression or resize turns the preset into this | | | |
+| Custom | changing mips, compression or resize in the main window turns the preset into this | | | |
 
 The two Include switches and the folders belong to no preset: changing them keeps the preset, and a preset leaves them as they are. *Restore defaults* resets the main window except the folders.
 
@@ -167,15 +167,18 @@ Min is 256 everywhere, 128 for cubemaps.
 - Both off: *Bake normals* disappears, here and in the rules.
 - A switched-off part is greyed but still editable.
 
-**Rules window.** Rules are shown and applied in three groups: single textures, then mesh and texture paths (equal), then kinds. Within a group the first rule that fits wins. The main window does the rest. A group without rules is not shown, no heading or placeholder.
-- A rule matches by kind, texture path, mesh path or single texture. Paths are globs, upper and lower case the same, `\` and `/` the same.
-- A new rule goes on top of its group. Rules can be moved within their group and removed. Changing what a rule matches by moves it to that group. (Call)
+**Rules window.** Single textures win over mesh and texture paths (equal), paths over kinds, and *All textures* comes last. Within a group the first rule that fits wins. Empty groups are hidden.
+- A new rule matches by kind, texture path, mesh path or single texture. Paths are globs, upper and lower case the same, `\` and `/` the same.
+- A new rule goes on top of its group. It can be moved within its group or removed. Changing what a rule matches by moves it to that group. (Call)
 - It can have a display name and a note. The list shows the name, or what the rule matches when there is none; the note shows as its tooltip. Both are free text and change nothing else.
-- It holds one line per type, or "All types", with *+ Add type*. A line has max, min, mips (leave, add missing, rebuild), bake, fill and compression. Bake, fill and compression offer only Default and Off, since a rule cannot switch on what the main window has off. Every field starts at **Default**, which follows the main window.
+- A rule holds one line per type, or "All types", with *+ Add type*. Resize, Mips and Compression each have a *Use* list with Default, On and Off. Resize also has Max and Min. Mips has Build (Default, Add missing or Rebuild), Bake and Fill.
 - A rule without a line for the texture's type does not fit it, so a later rule can. A line for the exact type beats "All types" in the same rule. (Call)
-- Lines of a part that is off in the main window are greyed, editable, marked "(off)" and have no effect.
+- Each field starts at **Default**. Read it from the winning line, then the matching line in *All textures*, then the main window. On and Off override the main switch. A rule can use the main sizes even when Resize is off there. Bake and Fill offer only Default and Off. Each needs its main switch on and neither line set to Off. The Include switches always win.
+- The group heading shows "(off)" for a main switch that is off. Fields are greyed when their function is off for that line and stay editable. *Use* is always bright.
+- *All textures* always exists. Its name, note and lines are editable. Its match and position are fixed and it cannot be removed. *Edit rules* counts it only when a field differs from Default.
 
-Built-in rules, which the user can change or remove. *Restore built-in rules* in this window brings them back and keeps the user's own:
+The other built-in rules can be changed or removed. *Restore built-in rules* restores the following defaults and keeps the user's own rules.
+
 | Rule | Sizes max / min | Other |
 |---|---|---|
 | Mountains | 4096 / 4096 | |
@@ -183,14 +186,18 @@ Built-in rules, which the user can change or remove. *Restore built-in rules* in
 | Face tints, a texture path rule for `textures/actors/character/facegendata/**` | 1024 / 256 | |
 | Dragons | 4096 / 4096 | |
 | Menus, sky, LOD, gradients | no limit | no mips, no compression |
+| All textures | Default | one All types line with every field at Default |
 
 **`mippr.toml`** lies beside the exe and holds everything the window shows, plus: `summary_first`, `complete_at`, `compress_min_side`, `include_bsa`, `threads`. The window writes it on Start and on close, keeping comments. A mistake in it is shown with its line, and the run does not start. (Call)
+
+The match for *All textures* is `all = true`. Older files get this rule on load. In rule lines, `resize`, `mips` and `compress` take true or false and `build` takes "add" or "rebuild". Omitted fields mean Default. On save, the old `mips = "leave"` becomes `mips = false` and the old "add" and "rebuild" values move to `build`.
 
 ## Files and safety
 - Originals are never opened for writing. Output goes only to the chosen output folder, by default `MippRs_Output` in the MO2 mods folder, under the same `textures\...` path.
 - Textures in BSAs are included; their results are written as loose files, which win over BSAs. `include_bsa = false` turns it off. (Call)
 - A record in the output folder holds, per file, the hash written, the source's path, size and date, and the edits. A file there that the record does not know is never overwritten or deleted; it is listed. Writing goes through `engine::publish`.
-- **The output always matches the window.** If a run would remove the work of a part that the last run had on, the app asks first, for example: "This removes the mipmaps from your last run. Keep them too?" Keeping switches that part on again.
+- In the report settings, a part switched off in the main window and on in a rule reads "off, on in rules".
+- **The output always matches the window.** When a main switch is off, ask only if a previous result would lose that part because it is off for that texture. "This removes the mipmaps from your last run. Keep them too?" Keep turns the main switch on for this run and plans again with the rules.
 - A second run writes only what changed, and removes its own files whose source is gone or needs no edit any more. A source that cannot be read, such as a missing drive or a damaged BSA, is not gone: its file stays and is listed.
 - If a plugin, mesh or PBR file cannot be read, MippRs may change or remove an earlier result without asking when another file still names the texture. The original stays safe and the next complete run corrects the result.
 - An output folder belongs to one MO2 profile. With another profile the app asks for another folder. (Call)

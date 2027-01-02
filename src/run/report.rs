@@ -88,22 +88,34 @@ impl Report {
         let mut text = String::new();
         writeln!(text, "MippRs   {}\n{status}", engine::events::now_rfc3339()).unwrap();
         let on = |value| if value { "on" } else { "off" };
+        let part = |value: bool, switch: fn(&crate::settings::Line) -> Option<bool>| {
+            if !value
+                && s.rules
+                    .iter()
+                    .flat_map(|r| &r.lines)
+                    .any(|l| switch(l) == Some(true))
+            {
+                "off, on in rules"
+            } else {
+                on(value)
+            }
+        };
         writeln!(
             text,
             "Profile {} | Mipmaps {} ({:?}) | Resize {} | Compress {} | Quality {:?} | \
              Bake {} | Fill {} | PBR {} | Complex {} | Archives {} | {} rules",
             s.profile,
-            on(s.mips),
+            part(s.mips, |l| l.mips),
             s.mip_mode,
-            on(s.resize),
-            on(s.compress),
+            part(s.resize, |l| l.resize),
+            part(s.compress, |l| l.compress),
             s.quality,
             on(s.bake),
             on(s.fill),
             on(s.pbr),
             on(s.complex),
             on(s.advanced.include_bsa),
-            s.rules.len()
+            s.rule_count()
         )
         .unwrap();
         writeln!(

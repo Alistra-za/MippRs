@@ -212,7 +212,14 @@ fn restore_built_in_keeps_own_rules() {
             .iter()
             .map(|r| r.built_in.as_deref().unwrap())
             .collect::<Vec<_>>(),
-        ["face-tints", "mountains", "skin", "dragons", "untouched"]
+        [
+            "face-tints",
+            "mountains",
+            "skin",
+            "dragons",
+            "untouched",
+            "all"
+        ]
     );
     assert_eq!(
         stock[0].matches,
@@ -267,11 +274,15 @@ fn restore_built_in_keeps_own_rules() {
         stock[4].lines,
         [Line {
             max: Some(Max::NoLimit),
-            mips: Some(RuleMips::Leave),
-            compress_off: true,
+            mips: Some(false),
+            compress: Some(false),
             ..Line::default()
         }]
     );
+    assert_eq!(stock[5].matches, Match::All);
+    assert_eq!(stock[5].shown(), "All textures");
+    assert_eq!(stock[5].lines, [Line::default()]);
+    s.rules[5].lines[0].resize = Some(true);
     s.rules[2].matches = Match::Kind(Kind::Hair);
     s.rules[2].lines.clear();
     s.rules.remove(3);

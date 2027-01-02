@@ -105,11 +105,6 @@ const QUALITIES: &[(Quality, &str)] = &[
     (Quality::Default, "default"),
     (Quality::Max, "max"),
 ];
-const MIPS: &[(RuleMips, &str)] = &[
-    (RuleMips::Leave, "leave"),
-    (RuleMips::Add, "add"),
-    (RuleMips::Rebuild, "rebuild"),
-];
 const MAXES: &[(Max, &str)] = &[
     (Max::NoLimit, "none"),
     (Max::HalfOwn, "half"),
@@ -197,7 +192,7 @@ impl<'a> Field<'a> {
 
     fn off(&self) -> Result<bool, ConfigError> {
         if self.boolean()? {
-            return Err(self.invalid("can only be false. Leave it out to use the main setting."));
+            return Err(self.invalid("can only be false. Leave it out for Default."));
         }
         Ok(true)
     }
@@ -287,6 +282,9 @@ fn parse(text: &str) -> Result<Settings, ConfigError> {
             _ => return Err(field.unknown()),
         }
     }
+    if let Some(all) = built_ins.into_iter().find(|r| r.matches == Match::All) {
+        s.rules.push(all);
+    }
     s.quality = quality.or(s.preset.quality()).unwrap_or(Quality::Default);
     let mut expected = s.clone();
     expected.apply(s.preset);
@@ -325,6 +323,7 @@ fn read_rule(
     built_ins: &mut Vec<Rule>,
 ) -> Result<Rule, ConfigError> {
     let mut matches = None;
+    let mut match_span = None;
     let mut built_in = None;
     let mut name = String::new();
     let mut note = String::new();
@@ -367,6 +366,12 @@ fn read_rule(
             key => {
                 let target =
                     match key {
+                        "all" => {
+                            if !f.boolean()? {
+                                return Err(f.invalid("must be true."));
+                            }
+                            Match::All
+                        }
                         "texture" => Match::Texture(f.string()?.into()),
                         "texture_path" => Match::TexturePath(f.string()?.into()),
                         "mesh_path" => Match::MeshPath(f.string()?.into()),
@@ -378,6 +383,7 @@ fn read_rule(
                         }
                         _ => return Err(f.unknown()),
                     };
+                match_span = f.item.span();
                 if matches.replace(target).is_some() {
                     return Err(f.invalid("adds a second match. Choose only one per rule."));
                 }
@@ -388,9 +394,32 @@ fn read_rule(
         error(
             text,
             item.span(),
-            "A rule needs one match. Choose texture, texture_path, mesh_path or kind.",
+            "A rule needs one match. Choose texture, texture_path, mesh_path, kind or all.",
         )
     })?;
+    if matches == Match::All && built_in.is_none() {
+        let position = built_ins
+            .iter()
+            .position(|r| r.matches == Match::All)
+            .ok_or_else(|| {
+                error(
+                    text,
+                    match_span.clone(),
+                    "Only one All textures rule is allowed.",
+                )
+            })?;
+        built_in = built_ins.swap_remove(position).built_in;
+    }
+    if (matches == Match::All) != (built_in.as_deref() == Some("all")) {
+        return Err(error(
+            text,
+            match_span,
+            "The All textures rule must use all = true and no other rule can use it.",
+        ));
+    }
+    if matches == Match::All && lines.is_empty() {
+        lines.push(Line::default());
+    }
     Ok(Rule {
         source: Some(index),
         built_in,
@@ -416,12 +445,21 @@ fn read_line(text: &str, table: &dyn TableLike) -> Result<Line, ConfigError> {
                     );
                 }
             }
+            "resize" => line.resize = Some(f.boolean()?),
             "max" => line.max = Some(f.max()?),
             "min" => line.min = Some(f.size()?),
-            "mips" => line.mips = Some(f.choice(MIPS)?),
+            "mips" if f.item.as_str() == Some("leave") => line.mips = Some(false),
+            "mips" if f.item.is_str() => {
+                if table.contains_key("build") {
+                    return Err(f.invalid("and 'build' both set how to make mipmaps."));
+                }
+                line.build = Some(f.choice(MODES)?);
+            }
+            "mips" => line.mips = Some(f.boolean()?),
+            "build" => line.build = Some(f.choice(MODES)?),
             "bake" => line.bake_off = f.off()?,
             "fill" => line.fill_off = f.off()?,
-            "compress" => line.compress_off = f.off()?,
+            "compress" => line.compress = Some(f.boolean()?),
             _ => return Err(f.unknown()),
         }
     }
@@ -613,7 +651,9 @@ fn write_settings(doc: &mut DocumentMut, s: &Settings, first: bool) {
     );
     if first {
         root.key_mut("preset").unwrap().leaf_decor_mut().set_prefix(
-            "# MippRs settings. The window writes this file and keeps your comments.\n",
+            "# MippRs settings. The window writes this file and keeps your comments.\n\
+             # In a rule line, resize, mips and compress take true or false. Use build = \"add\" or \"rebuild\".\n\
+             # Leave a field out to follow All textures, then the main window.\n",
         );
         root["preset"]
             .as_value_mut()
@@ -685,6 +725,26 @@ fn push_row<'a>(
     &mut list[len - 1]
 }
 
+fn rename(row: &mut Item, original: &dyn TableLike, from: &str, to: &str) {
+    // Renaming a key by removing and appending it loses its position and comments.
+    row.as_table_like_mut().unwrap().clear();
+    for (name, item) in original.iter() {
+        let old_key = original.key(name).unwrap();
+        let new_key = if name == from {
+            Key::new(to).with_leaf_decor(old_key.leaf_decor().clone())
+        } else {
+            old_key.clone()
+        };
+        if let Some(table) = row.as_table_mut() {
+            table.insert_formatted(&new_key, item.clone());
+        } else {
+            row.as_inline_table_mut()
+                .unwrap()
+                .insert_formatted(&new_key, item.as_value().unwrap().clone());
+        }
+    }
+}
+
 fn write_rules(doc: &mut DocumentMut, rules: &[Rule]) {
     if rules.is_empty() && !doc.get("rule").is_some_and(Item::is_array) {
         doc.remove("rule");
@@ -694,10 +754,11 @@ fn write_rules(doc: &mut DocumentMut, rules: &[Rule]) {
     let old = clear_rows(tables);
     for (index, rule) in rules.iter().enumerate() {
         let (key, target) = match &rule.matches {
-            Match::Texture(path) => ("texture", path.as_str()),
-            Match::TexturePath(path) => ("texture_path", path.as_str()),
-            Match::MeshPath(path) => ("mesh_path", path.as_str()),
-            Match::Kind(kind) => ("kind", kind.id()),
+            Match::Texture(path) => ("texture", Value::from(path.as_str())),
+            Match::TexturePath(path) => ("texture_path", Value::from(path.as_str())),
+            Match::MeshPath(path) => ("mesh_path", Value::from(path.as_str())),
+            Match::Kind(kind) => ("kind", Value::from(kind.id())),
+            Match::All => ("all", Value::from(true)),
         };
         let source = rule.source.and_then(|i| old.get(i));
         let position = old
@@ -709,22 +770,11 @@ fn write_rules(doc: &mut DocumentMut, rules: &[Rule]) {
             .and_then(Item::as_table_like)
             .filter(|t| !t.contains_key(key))
         {
-            // Renaming a match by removing and appending it loses its position and comments.
-            row.as_table_like_mut().unwrap().clear();
-            for (name, item) in original.iter() {
-                let old_key = original.key(name).unwrap();
-                let new_key = if matches!(name, "texture" | "texture_path" | "mesh_path" | "kind") {
-                    Key::new(key).with_leaf_decor(old_key.leaf_decor().clone())
-                } else {
-                    old_key.clone()
-                };
-                if let Some(table) = row.as_table_mut() {
-                    table.insert_formatted(&new_key, item.clone());
-                } else {
-                    row.as_inline_table_mut()
-                        .unwrap()
-                        .insert_formatted(&new_key, item.as_value().unwrap().clone());
-                }
+            if let Some(old_key) = ["texture", "texture_path", "mesh_path", "kind"]
+                .into_iter()
+                .find(|k| original.contains_key(k))
+            {
+                rename(row, original, old_key, key);
             }
         }
         let table = row.as_table_like_mut().unwrap();
@@ -755,17 +805,25 @@ fn write_lines(array: &mut Item, lines: &[Line]) {
         let ty = line.ty.map_or("all", Type::id);
         let original =
             rows(&old).find(|v| v.get("type").and_then(Item::as_str).unwrap_or("all") == ty);
-        let row = push_row(array, original, None).as_table_like_mut().unwrap();
+        let row = push_row(array, original, None);
+        if let Some(old) = original.and_then(Item::as_table_like).filter(|t| {
+            matches!(
+                t.get("mips").and_then(Item::as_str),
+                Some("add" | "rebuild")
+            )
+        }) {
+            rename(row, old, "mips", "build");
+        }
+        let row = row.as_table_like_mut().unwrap();
         set(row, "type", ty, original.is_none() || line.ty.is_some());
+        optional(row, "resize", line.resize.map(Value::from));
         optional(row, "max", line.max.map(max_value));
         optional(row, "min", line.min.map(|n| Value::from(i64::from(n))));
-        optional(row, "mips", line.mips.map(|m| Value::from(id(m, MIPS))));
-        for (key, off) in [
-            ("bake", line.bake_off),
-            ("fill", line.fill_off),
-            ("compress", line.compress_off),
-        ] {
+        optional(row, "mips", line.mips.map(Value::from));
+        optional(row, "build", line.build.map(|m| Value::from(id(m, MODES))));
+        for (key, off) in [("bake", line.bake_off), ("fill", line.fill_off)] {
             optional(row, key, off.then(|| Value::from(false)));
         }
+        optional(row, "compress", line.compress.map(Value::from));
     }
 }

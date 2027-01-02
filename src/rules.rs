@@ -1,4 +1,4 @@
-use crate::settings::{Kind, Line, Match, Max, MipMode, Rule, RuleMips, Settings, Type};
+use crate::settings::{Kind, Line, Match, Max, MipMode, Rule, Settings, Type};
 use globset::{Glob, GlobBuilder, GlobMatcher};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
@@ -112,11 +112,15 @@ enum Pattern {
 }
 
 #[derive(Debug)]
-pub struct Matcher<'a>(Vec<(usize, Pattern, &'a [Line])>);
+pub struct Matcher<'a> {
+    entries: Vec<(usize, Pattern, &'a Rule)>,
+    all: Option<&'a Rule>,
+}
 
 impl<'a> Matcher<'a> {
     pub fn new(rules: &'a [Rule]) -> Result<Matcher<'a>, BadRule> {
         let mut entries = Vec::with_capacity(rules.len());
+        let mut all = None;
         for (index, rule) in rules.iter().enumerate() {
             let compile = |text, root| {
                 glob(text, root)
@@ -133,15 +137,19 @@ impl<'a> Matcher<'a> {
                 Match::TexturePath(s) => Pattern::TexturePath(compile(s, "textures")?),
                 Match::MeshPath(s) => Pattern::MeshPath(compile(s, "meshes")?),
                 Match::Kind(kind) => Pattern::Kind(*kind),
+                Match::All => {
+                    all = Some(rule);
+                    continue;
+                }
             };
-            entries.push((index, pattern, rule.lines.as_slice()));
+            entries.push((index, pattern, rule));
         }
         entries.sort_by_key(|&(index, _, _)| rules[index].matches.group());
-        Ok(Self(entries))
+        Ok(Self { entries, all })
     }
 
     pub fn line(&self, fact: &Fact, ty: Type) -> Option<(usize, &'a Line)> {
-        for (index, pattern, lines) in &self.0 {
+        for (index, pattern, rule) in &self.entries {
             let fits = match pattern {
                 Pattern::Texture(path) => path == &fact.path,
                 Pattern::TexturePath(glob) => glob.is_match(&fact.path),
@@ -153,15 +161,18 @@ impl<'a> Matcher<'a> {
             if !fits {
                 continue;
             }
-            if let Some(line) = lines
-                .iter()
-                .find(|line| line.ty == Some(ty))
-                .or_else(|| lines.iter().find(|line| line.ty.is_none()))
-            {
+            if let Some(line) = rule.line(Some(ty)) {
                 return Some((*index, line));
             }
         }
         None
+    }
+
+    pub(crate) fn effective(&self, fact: &Fact, ty: Type) -> Line {
+        self.line(fact, ty)
+            .map(|(_, line)| *line)
+            .unwrap_or_default()
+            .with_defaults(self.all, Some(ty))
     }
 }
 
@@ -253,15 +264,10 @@ fn size(fact: &Fact, max: Max, min: u32, colour: Option<u32>) -> (u32, u32) {
 }
 
 fn mips(s: &Settings, fact: &Fact, line: &Line) -> Result<Option<Mips>, Skip> {
-    if !s.mips {
+    if !line.mips.unwrap_or(s.mips) {
         return Ok(None);
     }
-    let mode = match line.mips {
-        Some(RuleMips::Leave) => return Ok(None),
-        Some(RuleMips::Add) => MipMode::Add,
-        Some(RuleMips::Rebuild) => MipMode::Rebuild,
-        None => s.mip_mode,
-    };
+    let mode = line.build.unwrap_or(s.mip_mode);
     let needed = match mode {
         MipMode::Add => long(*fact.levels.last().unwrap()) > s.advanced.complete_at,
         MipMode::Rebuild => long(fact.levels[0]) > 1,
@@ -311,23 +317,25 @@ fn plan_one(
     }
 
     let primary = fact.primary.unwrap_or(Type::Colour);
-    let default = Line::default();
-    let line_for = |ty| matcher.line(fact, ty).map_or(&default, |(_, line)| line);
-    let line = line_for(primary);
-    match mips(s, fact, line) {
+    let line = matcher.effective(fact, primary);
+    match mips(s, fact, &line) {
         Ok(mips) => edit.mips = mips,
         Err(reason) => edit.skips.push(reason),
     }
     let top = fact.levels[0];
-    if s.resize {
+    if line.resize.unwrap_or(s.resize) {
         let mut target = (1, 1);
         let others = fact
             .types
             .iter()
             .copied()
             .filter(|&ty| ty != primary)
-            .map(|ty| (ty, line_for(ty)));
+            .map(|ty| (ty, matcher.effective(fact, ty)));
         for (ty, row) in std::iter::once((primary, line)).chain(others) {
+            if !row.resize.unwrap_or(s.resize) {
+                target = top;
+                break;
+            }
             let main = &s.sizes[&ty];
             let mut max = row.max.unwrap_or(main.max);
             if max.follows_colour() {
@@ -349,7 +357,7 @@ fn plan_one(
             }
         }
     }
-    if s.compress && !line.compress_off && fact.compressible && fact.primary.is_some() {
+    if line.compress.unwrap_or(s.compress) && fact.compressible && fact.primary.is_some() {
         let result = edit.to.unwrap_or(top);
         if fact.gradient {
             edit.skips.push(Skip::Gradient);
@@ -370,11 +378,11 @@ pub fn plan(settings: &Settings, facts: &[Fact]) -> Result<Vec<Edit>, BadRule> {
     let mut colours = HashMap::new();
     for colour_pass in [true, false] {
         for (fact, edit) in facts.iter().zip(&mut edits) {
-            let is_colour = settings.resize && fact.types.iter().any(|ty| ty.is_colour());
+            let is_colour = fact.types.iter().any(|ty| ty.is_colour());
             if is_colour != colour_pass {
                 continue;
             }
-            let colour = if settings.resize && !is_colour {
+            let colour = if !is_colour {
                 fact.colours
                     .iter()
                     .filter_map(|path| colours.get(path.as_str()))

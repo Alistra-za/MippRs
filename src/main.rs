@@ -149,7 +149,8 @@ impl eframe::App for Window {
                 id,
                 ViewportBuilder::default()
                     .with_title("Rules")
-                    .with_inner_size([760., 560.]),
+                    .with_inner_size([960., 640.])
+                    .with_min_inner_size([960., 200.]),
                 |ui, _| {
                     if ui.input(|i| i.viewport().close_requested()) {
                         app.rules_open = false;

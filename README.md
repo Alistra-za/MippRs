@@ -20,13 +20,23 @@ The summary and the final message say how many files could not be read.
 
 To go back, disable or delete the output mod.
 
+In **Edit rules**, each texture type can turn resizing, mipmaps and compression **On** or **Off**
+even when the main window says the opposite. Single textures win over paths, then kinds.
+**Default** follows **All textures**, then the main window. A type's own line replaces **All types**
+in that rule. To compress only normal maps, leave compression off in the main window and
+set **Compression** to **On** for **Normal maps** in **All textures**.
+The Include switches still apply.
+
+If a main switch is off and a previous result would lose that part because it is off for that
+texture, MippRs asks first. **Keep** turns the main switch on for this run. Rules still apply.
+
 MippRs saves `mippr.toml` and `mippr-report.txt` beside the program.
 Set `summary_first = true` in `mippr.toml` to see the plan and choose **Write** or **Cancel**.
 You cannot yet untick individual textures in the summary. Use a single-texture rule instead.
 MippRs cannot yet make new mipmaps for cubemaps or complex grass.
 
 Under **Mips**, choose **Fast**, **Default** or **Max** for encoding quality.
-*Make mipmaps* starts at Fast. Resize presets keep your choice because dropping mips needs no encoding.
+*Make mipmaps* starts at Fast. Resize presets keep your choice. Rules that make mipmaps or compress textures use that quality.
 
 The Rust library re-exports Tessalith’s DDS mip tools at `fdecb5a11`.
 Resize a texture, add missing mips or rebuild everything below the top mip.
