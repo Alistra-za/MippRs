@@ -247,6 +247,8 @@ const VERSION: u32 = 1;
 #[derive(Serialize, Deserialize)]
 struct Cache {
     version: u32,
+    #[serde(default)]
+    hair: HashMap<PathBuf, HashMap<String, (Stamp, bool)>>,
     roots: HashMap<PathBuf, [ByPath; 3]>,
 }
 
@@ -273,12 +275,47 @@ impl Heads {
             .filter(|cache| cache.version == VERSION)
             .unwrap_or_else(|| Cache {
                 version: VERSION,
+                hair: HashMap::new(),
                 roots: HashMap::new(),
             });
         Heads {
             file: file.to_owned(),
             cache: RwLock::new(cache),
         }
+    }
+
+    pub(crate) fn hair_flow(&self, files: &Files, place: &Place, path: &str) -> Option<bool> {
+        let file = source_path(place, path);
+        let stamp = stamp(&file).ok()?;
+        if let Some(&(saved, marked)) = self
+            .cache
+            .read()
+            .unwrap()
+            .hair
+            .get(&place.root)
+            .and_then(|m| m.get(path))
+        {
+            if stamp == saved {
+                return Some(marked);
+            }
+        }
+        let bytes = if place.in_archive {
+            files.bytes(&file, true, path, stamp).ok()?
+        } else {
+            let mut bytes = vec![0; stamp.size.min(65536) as usize];
+            fs::File::open(&file).ok()?.read_exact(&mut bytes).ok()?;
+            bytes
+        };
+        let marker = b"CSHairNormalFlow";
+        let marked = bytes.windows(marker.len()).any(|w| w == marker);
+        self.cache
+            .write()
+            .unwrap()
+            .hair
+            .entry(place.root.clone())
+            .or_default()
+            .insert(path.to_owned(), (stamp, marked));
+        Some(marked)
     }
 
     pub fn get(

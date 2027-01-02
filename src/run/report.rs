@@ -1,4 +1,5 @@
 use super::{Plan, Settings};
+use crate::settings::Family;
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::{self, Write};
 use std::path::Path;
@@ -27,6 +28,38 @@ impl Group {
 }
 
 #[derive(Default)]
+struct Families([Group; Family::ALL.len()]);
+
+impl Families {
+    fn add(&mut self, family: Family, line: impl fmt::Display) {
+        self.0[family as usize].add(line);
+    }
+    fn count(&self) -> usize {
+        self.0.iter().map(|g| g.count).sum()
+    }
+    fn summary(&self) -> String {
+        Family::ALL
+            .map(|f| {
+                let mut n = self.0[f as usize].count.to_string();
+                for i in (1..n.len()).rev().skip(2).step_by(3) {
+                    n.insert(i, ',');
+                }
+                format!("{} {n}", f.in_sentence())
+            })
+            .join(", ")
+    }
+    fn show(&self, text: &mut String, name: &str) {
+        let total = self.count();
+        if total > 0 {
+            writeln!(text, "\n{name} ({total})").unwrap();
+            for f in Family::ALL {
+                self.0[f as usize].show(text, f.label());
+            }
+        }
+    }
+}
+
+#[derive(Default)]
 pub(super) struct Report {
     pub total: usize,
     pub current: usize,
@@ -34,7 +67,8 @@ pub(super) struct Report {
     pub errors: usize,
     before: u64,
     after: u64,
-    changes: Group,
+    changes: Families,
+    skipped: BTreeMap<&'static str, Families>,
     groups: BTreeMap<&'static str, Group>,
     attention: HashSet<String>,
     elsewhere: String,
@@ -52,6 +86,9 @@ pub(super) fn textures(n: usize) -> String {
     format!("{n} texture{}", if n == 1 { "" } else { "s" })
 }
 impl Report {
+    pub fn skipped(&mut self, reason: &'static str, family: Family, path: &str) {
+        self.skipped.entry(reason).or_default().add(family, path);
+    }
     pub fn line(&mut self, reason: &'static str, line: impl fmt::Display) {
         self.groups.entry(reason).or_default().add(line);
     }
@@ -68,14 +105,14 @@ impl Report {
         self.attention.insert(path.to_owned());
         writeln!(self.elsewhere, "{path} — {} — {why}", at.display()).unwrap();
     }
-    pub fn changed(&mut self, path: &str, old: u64, new: u64) {
+    pub fn changed(&mut self, family: Family, path: &str, old: u64, new: u64) {
         self.before += old;
         self.after += new;
         self.changes
-            .add(format_args!("{path} — {old} to {new} bytes"));
+            .add(family, format_args!("{path} — {old} to {new} bytes"));
     }
     pub fn written(&self) -> usize {
-        self.changes.count
+        self.changes.count()
     }
 
     pub fn save(
@@ -84,7 +121,7 @@ impl Report {
         s: &Settings,
         preview: Option<&Plan>,
         status: &str,
-    ) -> Result<(), String> {
+    ) -> Result<String, String> {
         let mut text = String::new();
         writeln!(text, "MippRs   {}\n{status}", engine::events::now_rfc3339()).unwrap();
         let on = |value| if value { "on" } else { "off" };
@@ -103,7 +140,7 @@ impl Report {
         writeln!(
             text,
             "Profile {} | Mipmaps {} ({:?}) | Resize {} | Compress {} | Quality {:?} | \
-             Bake {} | Fill {} | PBR {} | Complex {} | Archives {} | {} rules",
+             Bake {} | Fill {} | {} {} | {} {} | Archives {} | {} rules",
             s.profile,
             part(s.mips, |l| l.mips),
             s.mip_mode,
@@ -112,8 +149,10 @@ impl Report {
             s.quality,
             on(s.bake),
             on(s.fill),
-            on(s.pbr),
+            Family::Complex.label(),
             on(s.complex),
+            Family::CommunityShaders.label(),
+            on(s.pbr),
             on(s.advanced.include_bsa),
             s.rule_count()
         )
@@ -124,32 +163,35 @@ impl Report {
             self.total, self.current, self.errors
         )
         .unwrap();
-        if let Some(plan) = preview {
-            let mut changes = Group::default();
+        let summary = if let Some(plan) = preview {
+            let mut changes = Families::default();
             let mut removals = Group::default();
             let mut before = 0;
             for w in &plan.writes {
                 before += w.bytes;
-                changes.add(format_args!(
-                    "{} — {} to about {} bytes",
-                    w.path, w.bytes, w.result
-                ));
+                changes.add(
+                    w.family,
+                    format_args!("{} — {} to about {} bytes", w.path, w.bytes, w.result),
+                );
             }
             for name in &plan.remove {
                 removals.add(name);
             }
+            let summary = changes.summary();
             writeln!(
                 text,
-                "{before} bytes before, about {} bytes after",
+                "{summary}. {before} bytes before, about {} bytes after",
                 plan.bytes
             )
             .unwrap();
             changes.show(&mut text, "Planned changes");
             removals.show(&mut text, "Files to remove");
+            summary
         } else {
+            let summary = self.changes.summary();
             writeln!(
                 text,
-                "{} changed, {} removed, {} bytes before, {} bytes after",
+                "{} changed ({summary}), {} removed, {} bytes before, {} bytes after",
                 self.written(),
                 self.removed,
                 self.before,
@@ -157,6 +199,10 @@ impl Report {
             )
             .unwrap();
             self.changes.show(&mut text, "Changed textures");
+            summary
+        };
+        for (reason, group) in &self.skipped {
+            group.show(&mut text, reason);
         }
         for (reason, group) in &self.groups {
             group.show(&mut text, reason);
@@ -166,7 +212,8 @@ impl Report {
             text.push_str(&self.elsewhere);
         }
         texcore::dds::write_atomic(file, text.as_bytes())
-            .map_err(|e| format!("Could not write {}. {e}", file.display()))
+            .map_err(|e| format!("Could not write {}. {e}", file.display()))?;
+        Ok(summary)
     }
 
     pub fn notice(&self) -> Option<String> {

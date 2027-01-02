@@ -1,13 +1,16 @@
 use super::{decide::Sources, Control, Host};
-use crate::facts::{Collector, Found, Rows};
+use crate::facts::{Collector, Found, Place, Rows};
+use crate::files::{Files, Heads};
+use crate::settings::Family;
 use modscan::{
     archives,
     facts::{MissingKind, ScanOutcome},
     mo2::{self, Instance, OriginKind},
     pbr, scan,
-    store::Store,
+    store::{Store, KIND_BSA},
     ScanError,
 };
+use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -16,10 +19,14 @@ use vfs::archive::Archive;
 #[derive(Default)]
 pub(super) struct Scan {
     pub found: Vec<Found>,
+    pub checked: usize,
+    json: HashMap<String, Place>,
+    hair: Vec<(String, Place, Vec<usize>)>,
     pub sources: Sources,
     pub gaps: BTreeMap<String, String>,
     pub archived: HashMap<String, u64>,
-    pub excluded: HashSet<String>,
+    pub excluded: Vec<(String, Family)>,
+    pub unread_json: HashMap<String, String>,
     loose: HashSet<PathBuf>,
 }
 
@@ -48,7 +55,7 @@ impl Scan {
         r: scan::Report,
         include_bsa: bool,
         control: &Control,
-    ) -> Result<(), ScanError> {
+    ) -> Result<Collector, ScanError> {
         let check = || control.check().map_err(|_| ScanError::Cancelled);
         check()?;
         let missing = match store.scan_outcome()? {
@@ -115,15 +122,7 @@ impl Scan {
         }
 
         check()?;
-        let mut textures = store.winning_textures()?;
-        if !include_bsa {
-            textures.retain(|t| {
-                if t.in_archive {
-                    self.excluded.insert(t.path.clone());
-                }
-                !t.in_archive
-            });
-        }
+        let textures = store.winning_textures()?;
         let records = store.mesh_records()?;
         let swaps: HashSet<_> = records
             .iter()
@@ -131,10 +130,11 @@ impl Scan {
             .map(|r| r.mesh.as_str())
             .collect();
         let mut swapped = HashMap::new();
+        let winners = store.winners()?;
         if !swaps.is_empty() {
-            for (row, _) in store.winners()? {
+            for (row, _) in &winners {
                 if swaps.contains(row.path.as_str()) {
-                    swapped.insert(row.path, store.shapes_of(row.copy_id)?);
+                    swapped.insert(row.path.clone(), store.shapes_of(row.copy_id)?);
                 }
             }
         }
@@ -157,7 +157,7 @@ impl Scan {
             }
         }
         check()?;
-        let faces = self.faces(&loose, bsas, &textures);
+        let faces = self.extra_files(&loose, bsas, &textures, control)?;
         check()?;
         let rows = Rows {
             textures: &textures,
@@ -175,18 +175,46 @@ impl Scan {
         let mut collector = Collector::new(&rows);
         store.texture_uses(|u| collector.mesh_use(&u))?;
         check()?;
-        self.found = collector.finish();
-        Ok(())
+        for (row, _) in winners {
+            if let Some(ids) = collector.hair.remove(row.path.as_str()) {
+                check()?;
+                if let Some((path, kind, root, _)) = store.copy_location(row.copy_id)? {
+                    self.hair.push((
+                        path,
+                        Place {
+                            root: root.into(),
+                            in_archive: kind == KIND_BSA,
+                        },
+                        ids,
+                    ));
+                }
+            }
+        }
+        Ok(collector)
     }
 
-    fn faces(
+    fn extra_files(
         &mut self,
         loose: &[mo2::LooseOrigin],
         mut bsas: Vec<archives::ActiveBsa>,
         textures: &[modscan::facts::WinningTexture],
-    ) -> Vec<(String, PathBuf)> {
+        control: &Control,
+    ) -> Result<Vec<(String, PathBuf)>, ScanError> {
         let mut faces = HashMap::new();
         for o in loose.iter().rev() {
+            if control.stopped() {
+                return Err(ScanError::Cancelled);
+            }
+            let (json, errors) = vfs::loose::walk(&o.root, &["textures"], &["json"]);
+            for (name, detail) in errors {
+                self.folder_gap(Path::new(&name), detail);
+            }
+            for f in json {
+                self.json.entry(f.norm).or_insert_with(|| Place {
+                    root: o.root.clone(),
+                    in_archive: false,
+                });
+            }
             let (files, errors) = vfs::loose::walk(
                 &o.root.join("textures/actors/character"),
                 &["facegendata"],
@@ -211,6 +239,9 @@ impl Scan {
             bsas.sort_unstable_by_key(|b| std::cmp::Reverse(b.rank));
             let mut path = String::new();
             for b in bsas {
+                if control.stopped() {
+                    return Err(ScanError::Cancelled);
+                }
                 let archive = match Archive::open(&b.path) {
                     Ok(a) => a,
                     Err(e) => {
@@ -219,11 +250,17 @@ impl Scan {
                     }
                 };
                 for (i, item) in archive.items().iter().enumerate() {
-                    if !item
+                    let json = item
                         .name
                         .as_bytes()
-                        .last_chunk::<4>()
-                        .is_some_and(|s| s.eq_ignore_ascii_case(b".dds"))
+                        .last_chunk::<5>()
+                        .is_some_and(|s| s.eq_ignore_ascii_case(b".json"));
+                    if !json
+                        && !item
+                            .name
+                            .as_bytes()
+                            .last_chunk::<4>()
+                            .is_some_and(|s| s.eq_ignore_ascii_case(b".dds"))
                     {
                         continue;
                     }
@@ -241,6 +278,15 @@ impl Scan {
                     }
                     path.push_str(&item.name);
                     path.make_ascii_lowercase();
+                    if json {
+                        if path.starts_with("textures/") {
+                            self.json.entry(path.clone()).or_insert_with(|| Place {
+                                root: b.path.clone(),
+                                in_archive: true,
+                            });
+                        }
+                        continue;
+                    }
                     if path.starts_with("textures/actors/character/facegendata/") {
                         if faces.contains_key(&path) {
                             continue;
@@ -255,7 +301,7 @@ impl Scan {
                 }
             }
         }
-        faces.into_iter().collect()
+        Ok(faces.into_iter().collect())
     }
 }
 
@@ -264,6 +310,8 @@ pub(super) fn collect(
     control: &Control,
     inst: Instance,
     include_bsa: bool,
+    files: &Files,
+    cache: &Heads,
 ) -> Result<Scan, String> {
     let mut store = Store::open_to_scan(&host.data.join("scan.db")).map_err(|e| e.to_string())?;
     let src = scan::Source::Mo2(inst);
@@ -295,8 +343,57 @@ pub(super) fn collect(
         unreachable!()
     };
     let mut scan = Scan::default();
-    store
+    let mut collector = store
         .snapshot(|db| scan.read(db, &inst, report, include_bsa, control))
         .map_err(|e| e.to_string())?;
+    for (path, place) in std::mem::take(&mut scan.json) {
+        control.check()?;
+        let dds = format!("{}.dds", path.strip_suffix(".json").unwrap());
+        let Some(id) = collector.normal_id(&dds) else {
+            continue;
+        };
+        match files.read(&place, &path) {
+            Ok(src) => {
+                if serde_json::from_slice::<serde_json::Value>(&src.bytes)
+                    .is_ok_and(|v| v["normal_flow"] == true)
+                {
+                    collector.mark_flow(id);
+                }
+            }
+            Err(e) => {
+                scan.unread_json
+                    .insert(dds, format!("Could not read {path}. {e}"));
+            }
+        }
+    }
+    let hair = std::mem::take(&mut scan.hair);
+    let total = hair.len() + collector.texture_count();
+    for chunk in hair.chunks(256) {
+        control.check()?;
+        control.phase("Reading texture headers", scan.checked, total);
+        let marked: Vec<_> = chunk
+            .par_iter()
+            .filter(|(path, place, _)| {
+                !control.stopped() && cache.hair_flow(files, place, path) == Some(true)
+            })
+            .collect();
+        for (_, _, ids) in marked {
+            for &id in ids {
+                collector.mark_flow(id);
+            }
+        }
+        scan.checked += chunk.len();
+    }
+    control.check()?;
+    scan.found = collector.finish_with_archives(include_bsa);
+    if !include_bsa {
+        scan.found.retain_mut(|t| {
+            if t.place.in_archive {
+                scan.excluded
+                    .push((std::mem::take(&mut t.fact.path), t.fact.family()));
+            }
+            !t.place.in_archive
+        });
+    }
     Ok(scan)
 }

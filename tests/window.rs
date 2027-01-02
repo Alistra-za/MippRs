@@ -22,8 +22,8 @@ use mipprs::window::{look, App, Available, Runner, Screen, Status};
 const ALL: Available = Available::ALL;
 const COMPRESS: &str = "Make mipmaps and compress textures";
 const BAKE: &str = "Bake normals into roughness";
-const PBR: &str = "Include True PBR textures";
-const COMPLEX: &str = "Include complex material textures";
+const PBR: &str = "Include Community Shaders";
+const COMPLEX: &str = "Include complex material";
 const READY: &str = "Ready. Your original files are never changed.";
 
 #[derive(Default)]
@@ -249,13 +249,27 @@ fn an_edit_turns_the_preset_to_custom() {
 fn switches_hide_their_rows() {
     let trial = Trial::new();
     let mut h = trial.window();
+    assert!(h.get_by_label(COMPLEX).rect().top() < h.get_by_label(PBR).rect().top());
+    let positions = [
+        "Vanilla",
+        "Colour max",
+        "Cubemaps max",
+        "Complex",
+        "Complex material max",
+        "Community Shaders",
+        "PBR colour max",
+    ]
+    .map(|label| h.get_by_label(label).rect().top());
+    assert!(positions.is_sorted());
     click(&mut h, "RMAOS max");
     click(&mut h, "Same as colour");
     click(&mut h, PBR);
     assert!(h.query_by_label("RMAOS max").is_none());
+    assert!(h.query_by_label("Community Shaders").is_none());
     h.get_by_label(BAKE);
     click(&mut h, COMPLEX);
     assert!(h.query_by_label("Complex material min").is_none());
+    assert!(h.query_by_label("Complex").is_none());
     assert!(h.query_by_label(BAKE).is_none());
     click(&mut h, PBR);
     value(&h, "RMAOS max", "Same as colour");
@@ -1415,6 +1429,66 @@ fn bake_disappears_with_both_switches_off() {
     assert!(h.query_by_label_contains("Bake").is_none());
     assert!(h.query_by_label("All types bake").is_none());
     h.get_by_label("All types fill");
+}
+
+#[test]
+fn rule_families_keep_file_order_and_keyboard_focus() {
+    let trial = Trial::new();
+    let mut app = trial.ready();
+    let lines = &mut app.config.settings.rules[0].lines;
+    *lines = [
+        Some(Type::Rmaos),
+        Some(Type::Cubemap),
+        None,
+        Some(Type::Colour),
+    ]
+    .map(|ty| Line {
+        ty,
+        ..Line::default()
+    })
+    .to_vec();
+    let mut h = rules(app);
+    let positions = [
+        "All types type",
+        "Vanilla",
+        "Colour type",
+        "Cubemaps type",
+        "Community Shaders",
+        "RMAOS type",
+    ]
+    .map(|label| h.get_by_label(label).rect().top());
+    assert!(positions.is_sorted());
+    assert!(h.query_by_label("Complex").is_none());
+    tab_to(&mut h, "Cubemaps type");
+    press(&mut h, Key::Enter);
+    let list = h.get_by_role(Role::ListBox);
+    for label in ["Vanilla", "Complex", "Community Shaders"] {
+        list.get_by_label(label);
+    }
+    press(&mut h, Key::ArrowDown);
+    assert!(h.get_by_label("Complex material").is_focused());
+    press(&mut h, Key::ArrowDown);
+    assert!(h.get_by_label("PBR colour").is_focused());
+    press(&mut h, Key::ArrowDown);
+    press(&mut h, Key::ArrowDown);
+    press(&mut h, Key::Enter);
+    assert!(h.get_by_label("Feature 1 type").is_focused());
+    assert!(
+        h.get_by_label("Feature 1 type").rect().top() > h.get_by_label("RMAOS type").rect().top()
+    );
+    assert_eq!(
+        h.state().config.settings.rules[0]
+            .lines
+            .iter()
+            .map(|l| l.ty)
+            .collect::<Vec<_>>(),
+        [
+            Some(Type::Rmaos),
+            Some(Type::Feature1),
+            None,
+            Some(Type::Colour)
+        ]
+    );
 }
 
 #[test]

@@ -62,7 +62,7 @@ const MODEL: u32 = 1 << 12;
 
 #[derive(Clone, Copy, Default)]
 struct Shader {
-    effect: bool,
+    kind: Option<i32>,
     ty: Option<u32>,
     first: u32,
     second: u32,
@@ -71,27 +71,52 @@ struct Shader {
 }
 
 impl Shader {
-    fn pbr(self) -> bool {
-        !self.effect && self.second & TRUE_PBR != 0
+    fn effect(self) -> bool {
+        self.kind == Some(2)
     }
 
-    fn slot(self, slot: u32) -> Option<(Type, Option<Make>)> {
+    fn hair(self) -> bool {
+        self.kind == Some(1) && self.ty == Some(6)
+    }
+
+    fn pbr(self) -> bool {
+        !self.effect() && self.second & TRUE_PBR != 0
+    }
+
+    fn slot(self, slot: u32, path: &str) -> Option<(Type, Option<Make>)> {
         use Make as M;
         use Type::*;
-        if self.effect {
+        if self.effect() {
             return (slot == 0).then_some((Colour, Some(M::Colour)));
         }
         let model = self.first & MODEL != 0;
+        let suffix = |ending: &str| {
+            path.get(path.len().saturating_sub(ending.len())..)
+                .is_some_and(|s| s.eq_ignore_ascii_case(ending))
+        };
         let (ty, make) = match (self.pbr(), slot) {
             (false, 0) => (Colour, M::Colour),
             (false, 1) => (Normal, if model { M::ModelSpace } else { M::Normal }),
             (_, 2) => (Shine, M::ColourData),
             (false, 3) if self.ty == Some(4) => (Shine, M::Stored),
-            (false, 3) if matches!(self.ty, None | Some(3 | 7)) => (Parallax, M::Stored),
+            (false, 3) if self.kind.is_none() || matches!(self.ty, Some(3 | 7)) => {
+                (Parallax, M::Stored)
+            }
             (false, 4) => return Some((Cubemap, None)),
+            (false, 5) if suffix("_rfaos.dds") => (Rmaos, M::Stored),
             (false, 5) => (Shine, M::Stored),
-            (false, 6) if matches!(self.ty, None | Some(4 | 11)) => (Colour, M::ColourData),
-            (false, 7) if !model && self.second & (1 << 27) != 0 => (Shine, M::ColourData),
+            (false, 6) if matches!(self.ty, None | Some(4 | 5)) && suffix("_wet.dds") => {
+                (Feature1, M::Normal)
+            }
+            (false, 6) if self.kind.is_none() || matches!(self.ty, Some(4 | 11)) => {
+                (Colour, M::ColourData)
+            }
+            (false, 7) if matches!(self.ty, None | Some(6)) && suffix("_flow.dds") => {
+                (Feature2, M::Stored)
+            }
+            (false, 7) if !self.hair() && !model && self.second & (1 << 27) != 0 => {
+                (Shine, M::ColourData)
+            }
             (false, 7) => (Shine, M::Stored),
             (true, 0) => (PbrColour, M::Colour),
             (true, 1) => (PbrNormal, M::Normal),
@@ -182,16 +207,17 @@ impl Texture {
                     ..Shader::default()
                 },
                 slot,
+                path,
             );
         }
     }
 
-    fn slot(&mut self, shader: Shader, slot: u32) {
+    fn slot(&mut self, shader: Shader, slot: u32, path: &str) {
         self.slotted = true;
         let f = &mut self.found.fact;
         f.named = true;
         f.pbr |= shader.pbr();
-        if shader.effect {
+        if shader.effect() {
             f.gradient |= slot == 1;
         } else {
             match shader.ty {
@@ -216,10 +242,10 @@ impl Texture {
                 f.alpha = AlphaUse::Blend;
             }
         }
-        if slot == 5 && !shader.pbr() && !shader.effect {
-            self.found.probe = Probe::Complex;
-        }
-        if let Some((ty, make)) = shader.slot(slot) {
+        if let Some((ty, make)) = shader.slot(slot, path) {
+            if slot == 5 && ty == Type::Shine {
+                self.found.probe = Probe::Complex;
+            }
             self.typed(slot, shader.pbr(), ty, make);
         }
     }
@@ -293,6 +319,7 @@ struct Shape {
 }
 
 pub struct Collector {
+    pub(crate) hair: HashMap<Arc<str>, Vec<usize>>,
     paths: HashMap<String, usize>,
     textures: Vec<Texture>,
     meshes: HashMap<Arc<str>, BTreeSet<Kind>>,
@@ -304,6 +331,7 @@ pub struct Collector {
 impl Collector {
     pub fn new(rows: &Rows<'_>) -> Self {
         let mut c = Self {
+            hair: HashMap::new(),
             paths: HashMap::with_capacity(rows.textures.len()),
             textures: Vec::with_capacity(rows.textures.len()),
             meshes: HashMap::new(),
@@ -356,8 +384,8 @@ impl Collector {
         let id = self.id(u.texture);
         let (source, kinds) = mesh(&mut self.meshes, u.source_mesh.unwrap_or(u.mesh));
         let shader = Shader {
-            effect: u.shader_kind == 2,
-            ty: Some(u.shader_type.unwrap_or_default()),
+            kind: Some(u.shader_kind.into()),
+            ty: u.shader_type,
             first: u.slsf1.unwrap_or_default(),
             second: u.slsf2.unwrap_or_default(),
             alpha: u.alpha_flags.unwrap_or_default(),
@@ -365,13 +393,16 @@ impl Collector {
         };
         if let Some(t) = self.textures.get_mut(id) {
             t.on_mesh(source, kinds);
-            t.slot(shader, u.slot);
+            t.slot(shader, u.slot, u.texture);
         }
         let path = if u.source_mesh.is_some() {
             mesh(&mut self.meshes, u.mesh).0
         } else {
             source
         };
+        if u.slot == 1 && shader.hair() && id < self.textures.len() {
+            self.hair.entry(path.clone()).or_default().push(id);
+        }
         let shape = self
             .shapes
             .entry((path.clone(), u.shape_block))
@@ -498,8 +529,8 @@ impl Collector {
             let mut apply = |path: Option<&str>, shape: Option<&ShapeView>| {
                 let mut shader = match shape {
                     Some(s) => Shader {
-                        effect: s.shader_kind == 2,
-                        ty: Some(s.shader_type.unwrap_or_default()),
+                        kind: Some(s.shader_kind),
+                        ty: s.shader_type,
                         first: s.slsf1.unwrap_or_default(),
                         second: s.slsf2.unwrap_or_default(),
                         alpha: s.alpha_flags.unwrap_or_default(),
@@ -519,6 +550,9 @@ impl Collector {
                     };
                     if let Some(path) = path {
                         let (path, kinds) = self.meshes.get_key_value(path).unwrap();
+                        if slot == 1 && shader.hair() {
+                            self.hair.entry(path.clone()).or_default().push(i);
+                        }
                         t.on_mesh(path, kinds);
                     }
                     if let Some(kinds) = kinds {
@@ -535,7 +569,7 @@ impl Collector {
                     } else if shape.is_none() && pbr {
                         t.pbr_without_shape(slot as u32, name);
                     } else {
-                        t.slot(shader, slot as u32);
+                        t.slot(shader, slot as u32, name);
                     }
                     t.link(&slots, shader, rows.textures.len());
                 }
@@ -550,7 +584,35 @@ impl Collector {
         }
     }
 
-    pub fn finish(mut self) -> Vec<Found> {
+    pub(crate) fn texture_count(&self) -> usize {
+        self.textures.len() + self.faces.len()
+    }
+
+    pub(crate) fn normal_id(&self, path: &str) -> Option<usize> {
+        let &id = self.paths.get(path)?;
+        let types = &self.textures.get(id)?.found.fact.types;
+        (types.contains(&Type::Normal) || types.contains(&Type::PbrNormal)).then_some(id)
+    }
+
+    pub(crate) fn mark_flow(&mut self, id: usize) {
+        let found = &mut self.textures[id].found;
+        let f = &mut found.fact;
+        f.normal_flow = true;
+        if f.types.remove(&Type::PbrNormal) {
+            f.types.insert(Type::Normal);
+        }
+        if matches!(f.primary, Some(Type::Normal | Type::PbrNormal)) {
+            f.primary = Some(Type::Normal);
+            f.one_way = f.types.len() == 1;
+            found.make = Some(Make::Stored);
+        }
+    }
+
+    pub fn finish(self) -> Vec<Found> {
+        self.finish_with_archives(true)
+    }
+
+    pub(crate) fn finish_with_archives(mut self, include_bsa: bool) -> Vec<Found> {
         let mut paths = vec![String::new(); self.paths.len()];
         for (path, id) in self.paths {
             paths[id] = path;
@@ -563,7 +625,7 @@ impl Collector {
                     t.link(&shape.slots, shape.shader, count);
                 }
             }
-            if !self.patcher.entries.is_empty() && !shape.patched && !shape.shader.effect {
+            if !self.patcher.entries.is_empty() && !shape.patched && !shape.shader.effect() {
                 candidates.insert((mesh, shape.slots));
             }
         }
@@ -573,6 +635,11 @@ impl Collector {
                 .flat_map_iter(|(mesh, ids)| self.patcher.match_shape(&mesh, &ids, &paths))
                 .collect();
         }
+        let can_bake: Vec<_> = self
+            .textures
+            .iter()
+            .map(|t| !t.found.fact.normal_flow && (include_bsa || !t.found.place.in_archive))
+            .collect();
         let mut out = Vec::with_capacity(self.textures.len() + self.faces.len());
         for (id, mut t) in self.textures.into_iter().enumerate() {
             let path = &paths[id];
@@ -583,7 +650,13 @@ impl Collector {
             t.colours.sort_unstable_by_key(|&i| &paths[i]);
             t.colours.dedup();
             f.colours = t.colours.into_iter().map(|i| paths[i].clone()).collect();
-            t.found.normal = t.normals.iter().map(|&i| &paths[i]).min().cloned();
+            t.found.normal = t
+                .normals
+                .iter()
+                .filter(|&&i| can_bake[i])
+                .map(|&i| &paths[i])
+                .min()
+                .cloned();
             f.has_normal = t.found.normal.is_some();
             if f.kinds.contains(&Kind::Grass) && f.types.contains(&Type::Colour) {
                 t.found.probe = Probe::Grass;
@@ -608,7 +681,7 @@ impl Texture {
         if slots[0] != EMPTY {
             self.colours.push(slots[0]);
         }
-        if slots[1] < count && !shader.effect && (shader.pbr() || shader.first & MODEL == 0) {
+        if slots[1] < count && !shader.effect() && (shader.pbr() || shader.first & MODEL == 0) {
             self.normals.push(slots[1]);
         }
     }
@@ -670,7 +743,7 @@ impl Texture {
             "s" => 7,
             _ => return,
         };
-        self.slot(shader, slot);
+        self.slot(shader, slot, path);
     }
 }
 

@@ -39,6 +39,33 @@ MippRs cannot yet make new mipmaps for cubemaps or complex grass.
 Under **Mips**, choose **Fast**, **Default** or **Max** for encoding quality.
 *Make mipmaps* starts at Fast. Resize presets keep your choice. Rules that make mipmaps or compress textures use that quality.
 
+## Texture types and starting sizes
+
+| Type | Quality | Balanced | Performance |
+|---|---|---|---|
+| **Vanilla** | | | |
+| Colour, Normal maps | 4096 | 2048 | 1024 |
+| Shine and glow | 2048 | 1024 | 512 |
+| Parallax | Quarter of colour | Quarter of colour | Quarter of colour |
+| Cubemaps | 1024 | 512 | 256 |
+| **Complex material** | | | |
+| Complex material | 2048 | 1024 | 512 |
+| **Community Shaders** | | | |
+| PBR colour, PBR normal | 4096 | 2048 | 1024 |
+| RMAOS, Feature 1, Feature 2 | 2048 | Half of colour | Half of colour |
+
+Min is 256 everywhere, 128 for cubemaps.
+
+**Include complex material** covers the complex mask. The colour and normal beside it usually belong to Vanilla.
+**Include Community Shaders** covers True PBR, Advanced Skin and hair flow.
+These switches apply to rules too. The report groups files by the same families.
+
+True PBR glow and height maps use the sizes for Shine and glow and Parallax.
+Advanced Skin maps ending in `_rfaos` use RMAOS, wet skin maps use Feature 1 and hair maps ending in `_flow` use Feature 2.
+Packed hair normal + flow uses the Normal maps size. MippRs averages all four channels separately and never uses this map to bake roughness.
+
+## Rust library
+
 The Rust library re-exports Tessalith’s DDS mip tools at `fdecb5a11`.
 Resize a texture, add missing mips or rebuild everything below the top mip.
 Kept mips stay byte for byte unless you compress the texture. DXT3 stays DXT3.

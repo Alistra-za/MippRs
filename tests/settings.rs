@@ -366,10 +366,12 @@ fn ids_are_unique() {
         ]
     );
     for ty in Type::ALL {
-        assert_eq!(
-            ty.is_pbr(),
-            matches!(ty, PbrColour | PbrNormal | Rmaos | Feature1 | Feature2)
-        );
+        let label = match ty {
+            Colour | Normal | Shine | Parallax | Cubemap => "Vanilla",
+            Complex => "Complex material",
+            _ => "Community Shaders",
+        };
+        assert_eq!(ty.family().label(), label);
         assert_eq!(ty.is_colour(), matches!(ty, Colour | PbrColour));
         assert_eq!(ty.bakes(), matches!(ty, Complex | Rmaos));
     }

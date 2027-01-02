@@ -100,6 +100,62 @@ fn check(f: &Found, ty: Option<Type>, make: Option<M>, probe: Probe) {
 }
 
 #[test]
+fn community_maps_in_standard_slots() {
+    for slot in [3, 6] {
+        check(
+            &single(TextureUse {
+                shader_type: None,
+                ..lighting("plain.dds", slot)
+            }),
+            None,
+            None,
+            Probe::None,
+        );
+    }
+    for (name, slot, sub, shader, ty, make) in [
+        ("skin_RfAoS.DDS", 5, "TX02", 0, Rmaos, M::Stored),
+        ("skin_wET.dds", 6, "TX06", 4, Feature1, M::Normal),
+        ("skin_wet.dds", 6, "TX06", 5, Feature1, M::Normal),
+        ("hair_FLOW.dds", 7, "TX07", 6, Feature2, M::Stored),
+    ] {
+        let mut scan = Scan::new(&[name]);
+        scan.records.push(record(name, "TXST", sub, 1));
+        for f in [
+            scan.collect(&[]).pop().unwrap(),
+            single(TextureUse {
+                shader_type: Some(shader),
+                ..lighting(name, slot)
+            }),
+            single(TextureUse {
+                shader_type: None,
+                ..lighting(name, slot)
+            }),
+        ] {
+            check(&f, Some(ty), Some(make), Probe::None);
+            assert!(!f.fact.pbr);
+        }
+    }
+    for (name, shader, ty, make) in [
+        ("hair.dds", 6, Shine, M::Stored),
+        ("hair_flow.dds", 0, Shine, M::ColourData),
+        ("hair.dds", 0, Shine, M::ColourData),
+        ("skin_wet.dds", 11, Colour, M::ColourData),
+    ] {
+        let slot = if shader == 11 { 6 } else { 7 };
+        check(
+            &single(TextureUse {
+                shader_type: Some(shader),
+                slsf2: Some(1 << 27),
+                ..lighting(name, slot)
+            }),
+            Some(ty),
+            Some(make),
+            Probe::None,
+        );
+    }
+}
+
+#[test]
 fn standard_slots() {
     for (slot, shader, ty, make) in [
         (0, 0, Some(Colour), Some(M::Colour)),

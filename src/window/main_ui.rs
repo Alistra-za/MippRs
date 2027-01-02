@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use eframe::egui::{self, vec2, Button, Color32, Response, RichText, Ui};
 
 use super::{AfterSave, App, Available, Question, Status};
-use crate::settings::{Max, MipMode, Preset, Quality, Settings, Type};
+use crate::settings::{Family, Max, MipMode, Preset, Quality, Settings, Type};
 
 impl App {
     pub fn main_ui(&mut self, ui: &mut Ui) {
@@ -239,14 +239,28 @@ pub(super) fn combo<T: PartialEq>(
     options: impl IntoIterator<Item = T>,
     label: impl Fn(&T) -> String,
 ) -> Response {
-    let result = egui::ComboBox::from_id_salt(name)
+    combo_list(ui, name, width, current, options, label, |_| None).accessible_name(name)
+}
+
+pub(super) fn combo_list<T: PartialEq>(
+    ui: &mut Ui,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    width: f32,
+    current: &mut T,
+    options: impl IntoIterator<Item = T>,
+    label: impl Fn(&T) -> String,
+    family: impl Fn(&T) -> Option<Family>,
+) -> Response {
+    let result = egui::ComboBox::from_id_salt(id)
         .width(width)
         .height(350.)
         .truncate()
         .selected_text(label(current))
         .show_ui(ui, |ui| {
             let mut selected = None;
+            let mut previous = None;
             for option in options {
+                family_heading(ui, &mut previous, family(&option));
                 let text = label(&option);
                 let active = *current == option;
                 let r = ui.selectable_value(current, option, text);
@@ -264,7 +278,17 @@ pub(super) fn combo<T: PartialEq>(
             selected.request_focus();
         }
     }
-    result.response.accessible_name(name)
+    result.response
+}
+
+pub(super) fn family_heading(ui: &mut Ui, previous: &mut Option<Family>, family: Option<Family>) {
+    if *previous == family {
+        return;
+    }
+    if let Some(f) = family {
+        ui.label(RichText::new(f.heading()).small().strong());
+    }
+    *previous = family;
 }
 
 fn preset(ui: &mut Ui, s: &mut Settings, compress: bool) {
@@ -355,6 +379,7 @@ fn resize(ui: &mut Ui, s: &mut Settings) {
     if !s.resize {
         ui.multiply_opacity(0.45);
     }
+    ui.spacing_mut().item_spacing.y = 2.;
     let max_width = 165.;
     let min_width = 68.;
     let label_width =
@@ -370,13 +395,12 @@ fn resize(ui: &mut Ui, s: &mut Settings) {
         });
         ui.weak("Min");
     });
+    let mut previous = None;
     for ty in Type::ALL {
-        if (ty.is_pbr() && !s.pbr) || (ty == Type::Complex && !s.complex) {
+        if !ty.family().included(s) {
             continue;
         }
-        if ty == Type::PbrColour {
-            ui.add_space(5.);
-        }
+        family_heading(ui, &mut previous, Some(ty.family()));
         let sizes = s.sizes.get_mut(&ty).unwrap();
         let label = ty.label();
         let tip = type_tip(ty);
@@ -411,24 +435,27 @@ pub(super) fn type_tip(ty: Type) -> &'static str {
     match ty {
         Type::Colour => "These textures give objects their colour.",
         Type::Normal => "Normal maps make a flat surface look bumpy.",
-        Type::Shine => "These maps control where surfaces shine or glow.",
-        Type::Parallax => "Height maps give surfaces depth.",
+        Type::Shine => "These maps control where surfaces shine or glow. True PBR surfaces use this size too.",
+        Type::Parallax => "Height maps give surfaces depth. True PBR surfaces use this size too.",
         Type::Cubemap => "Cubemaps show the surroundings in reflections.",
         Type::Complex => "These maps control how complex materials reflect light.",
         Type::PbrColour => "This is the base colour of a True PBR surface.",
         Type::PbrNormal => "These maps give True PBR surfaces fine bumps.",
-        Type::Rmaos => "These maps control roughness, metal and shading on True PBR surfaces.",
-        Type::Feature1 => "These maps add a coat or fuzz to True PBR surfaces.",
-        Type::Feature2 => "These maps add coat colour or light scattered under the surface.",
+        Type::Rmaos => "These maps control roughness, metal and shading. Advanced Skin maps (_rfaos) count here too.",
+        Type::Feature1 => "These maps add a coat or fuzz to True PBR surfaces. Wet skin maps count here too.",
+        Type::Feature2 => "These maps add coat colour or light scattered under the surface. Hair flow maps count here too.",
     }
 }
 
 fn switches(ui: &mut Ui, s: &mut Settings, available: Available) {
     group(ui, "Textures", |ui| {
-        ui.checkbox(&mut s.pbr, "Include True PBR textures")
-            .on_hover_text("Turn this off to leave all True PBR textures alone.");
-        ui.checkbox(&mut s.complex, "Include complex material textures")
-            .on_hover_text("Turn this off to leave complex material maps alone.");
+        ui.checkbox(
+            &mut s.complex,
+            format!("Include {}", Family::Complex.in_sentence()),
+        )
+        .on_hover_text("Turn this off to leave complex material maps alone.");
+        ui.checkbox(&mut s.pbr, format!("Include {}", Family::CommunityShaders.label()))
+            .on_hover_text("True PBR textures, Advanced Skin maps and hair flow. Turn this off to leave them all alone.");
     });
     group(ui, "Mips", |ui| {
         ui.checkbox(&mut s.mips, "Make mipmaps").on_hover_text(

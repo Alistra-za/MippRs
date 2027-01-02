@@ -567,6 +567,7 @@ fn write_settings(doc: &mut DocumentMut, s: &Settings, first: bool) {
     let resize = section(root, "resize");
     set(resize, "enabled", s.resize, first || s.resize != d.resize);
     let sizes = section(resize, "sizes");
+    let mut family = None;
     for (&ty, size) in &s.sizes {
         let default = &d.sizes[&ty];
         if first || size != default || sizes.contains_key(ty.id()) {
@@ -587,6 +588,14 @@ fn write_settings(doc: &mut DocumentMut, s: &Settings, first: bool) {
                 i64::from(size.min),
                 first || size.min != default.min,
             );
+            if first && family != Some(ty.family()) {
+                family = Some(ty.family());
+                sizes
+                    .key_mut(ty.id())
+                    .unwrap()
+                    .leaf_decor_mut()
+                    .set_prefix(format!("# {}\n", ty.family().label()));
+            }
         }
     }
     let mips = section(root, "mipmaps");

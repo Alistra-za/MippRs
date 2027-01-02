@@ -33,6 +33,208 @@ fn hashes(root: &Path, skip: &Path) -> BTreeMap<PathBuf, String> {
 }
 
 #[test]
+fn families_in_preview_changes_and_skips() {
+    let mut g = Game::new();
+    let mask = "textures/m.dds";
+    let skin = "textures/a_rfaos.dds";
+    let mut bytes = dds(16);
+    bytes[128..].as_chunks_mut::<4>().0.fill([70, 220, 30, 190]);
+    for (path, name) in [(mask, "m"), (skin, "skin")] {
+        write(g.low().join(path), &bytes);
+        write(
+            g.low().join(format!("meshes/{name}.nif")),
+            mesh(&["", "", "", "", "", path]),
+        );
+    }
+    let counts = "Vanilla 3, complex material 1, Community Shaders 1";
+    g.s.advanced.summary_first = true;
+    let mut w = g.start();
+    assert!(matches!(wait(&w), Status::Ask{ref text,..} if text.contains(counts)));
+    let preview = g.report();
+    w.answer(0);
+    assert!(!done(&w).contains(counts));
+    let report = g.report();
+    assert!(report.contains(counts), "{report}");
+    for (text, heading) in [(&preview, "Planned changes"), (&report, "Changed textures")] {
+        let mut rest = text.split_once(heading).unwrap().1;
+        for part in [
+            "Vanilla (3)",
+            C,
+            A,
+            B,
+            "Complex material (1)",
+            mask,
+            "Community Shaders (1)",
+            skin,
+        ] {
+            rest = rest
+                .split_once(part)
+                .unwrap_or_else(|| panic!("{part} in {text}"))
+                .1;
+        }
+    }
+    g.s.advanced.summary_first = false;
+    g.s.pbr = false;
+    g.run();
+    let report = g.report();
+    assert!(
+        report.contains(&format!("Community Shaders (1)\n{skin}")),
+        "{report}"
+    );
+}
+
+#[test]
+fn flow_change_replaces_a_colour_result() {
+    let g = Game::new();
+    let name = "textures/hair_flow.dds";
+    let mut bytes = dds(16);
+    bytes[128..]
+        .as_chunks_mut::<8>()
+        .0
+        .fill([0, 0, 0, 0, 200, 200, 200, 200]);
+    write(g.low().join(name), &bytes);
+    for ty in [0, 6] {
+        write(
+            g.low().join("meshes/other.nif"),
+            lighting_mesh(&["", "", "", "", "", "", "", name], ty, 1 << 27, &[]),
+        );
+        g.run();
+        let result = fs::read(g.out(name)).unwrap();
+        assert_eq!(result[bytes.len()] == 100, ty == 6, "{}", g.report());
+    }
+}
+
+#[test]
+fn unreadable_sidecar_keeps_the_last_result() {
+    let g = Game::new();
+    let path = "textures/hair_n.dds";
+    let json = g.low().join("textures/hair_n.json");
+    write(&json, r#"{"normal_flow":true}"#);
+    write(g.low().join(path), dds(16));
+    write(g.low().join("meshes/other.nif"), mesh(&["", path]));
+    g.run();
+    let packed = fs::read(g.out(path)).unwrap();
+    let held = lock(&json);
+    g.run();
+    assert!(g.report().contains("hair_n.json"));
+    let current = fs::read(g.out(path)).unwrap();
+    assert!(current == packed);
+    drop(held);
+    fs::remove_file(json).unwrap();
+    g.run();
+    assert!(fs::read(g.out(path)).unwrap() != packed);
+}
+
+#[test]
+fn archived_hair_marker_or_sidecar_preserves_flow_in_slot_one() {
+    let g = Game::new();
+    let normal = "textures/hair_n.dds";
+    let bytes = dds(16);
+    write(g.low().join(normal), &bytes);
+    let marked = lighting_mesh(&["", normal], 6, 0, &["CSHairNormalFlow"]);
+    for (name, data) in [
+        ("meshes/marked.nif", marked.as_slice()),
+        (
+            "textures/hair_n.json",
+            br#"{"normal_flow":true}"#.as_slice(),
+        ),
+    ] {
+        archive_file(&g.bsa(), name, data);
+        write(
+            g.low().join("meshes/normal.nif"),
+            lighting_mesh(&["", normal], 0, 1 << 23, &[]),
+        );
+        g.run();
+        let result = fs::read(g.out(normal)).unwrap_or_else(|_| panic!("{}", g.report()));
+        assert_eq!(result[bytes.len() + 2], 42, "{}", g.report());
+    }
+}
+
+#[test]
+fn only_the_winning_hair_mesh_marks_the_normal_and_the_cache_tracks_changes() {
+    let g = Game::new();
+    let path = "textures/hair_n.dds";
+    let mesh = "meshes/hair.nif";
+    let marked = lighting_mesh(&["", path], 6, 0, &["CSHairNormalFlow"]);
+    let late = lighting_mesh(&["", path], 6, 0, &[&"x".repeat(65536), "CSHairNormalFlow"]);
+    write(g.low().join(path), dds(16));
+    write(g.low().join(mesh), &marked);
+    for (bytes, packed) in [(&late, false), (&marked, true), (&late, false)] {
+        write(g.high().join(mesh), bytes);
+        g.run();
+        let result = fs::read(g.out(path)).unwrap_or_else(|_| panic!("{}", g.report()));
+        assert_eq!(result[dds(16).len() + 2] == 42, packed, "{}", g.report());
+    }
+}
+
+#[test]
+fn packed_normal_wins_over_an_ordinary_use_and_never_bakes() {
+    for block in [false, true] {
+        let mut g = Game::new();
+        let normal = "textures/x_n.dds";
+        let mask = "textures/m.dds";
+        let mut bytes = dds(16);
+        bytes[128..].as_chunks_mut::<4>().0.fill([70, 220, 30, 190]);
+        write(g.low().join(mask), &bytes);
+        bytes[128..]
+            .as_chunks_mut::<8>()
+            .0
+            .fill([64, 128, 10, 60, 192, 128, 90, 180]);
+        write(g.low().join(normal), &bytes);
+        write(
+            g.low().join("meshes/normal.nif"),
+            mesh(&["", normal, "", "", "", mask]),
+        );
+        let hair = g.low().join("meshes/hair.nif");
+        write(
+            &hair,
+            lighting_mesh(&["", normal], 0, 0, &["CSHairNormalFlow"]),
+        );
+        let json = "textures/x_n.json";
+        write(g.low().join(json), r#"{"normal_flow":true}"#);
+        for value in [r#"{"normal_flow":false}"#, r#"{"normal_flow":"true"}"#, "{"] {
+            write(g.high().join(json), value);
+            g.run();
+            assert!(g.report().contains("0 errors"));
+            assert_ne!(fs::read(g.out(normal)).unwrap()[bytes.len() + 2], 50);
+            assert!(fs::read(g.out(mask)).unwrap()[bytes.len() + 1] < 220);
+        }
+        if block {
+            write(
+                &hair,
+                lighting_mesh(&["", normal], 6, 0, &["CSHairNormalFlow"]),
+            );
+        } else {
+            fs::remove_file(g.high().join(json)).unwrap();
+        }
+        g.run();
+        let result = fs::read(g.out(normal)).unwrap();
+        assert_eq!(
+            &result[bytes.len()..][..4],
+            &[128, 128, 50, 120],
+            "block {block} {}",
+            g.report()
+        );
+        assert_eq!(fs::read(g.out(mask)).unwrap()[bytes.len() + 1], 220);
+        g.s.compress = true;
+        g.s.advanced.compress_min_side = 4;
+        g.run();
+        let result = fs::read(g.out(normal)).unwrap();
+        assert_eq!(
+            mipprs::read_dds_header(&result, result.len() as u64)
+                .unwrap()
+                .format,
+            texcore::dds::DdsPixelFormat::Bc7 { srgb: false }
+        );
+        g.s.pbr = false;
+        g.run();
+        assert!(g
+            .report()
+            .contains(&format!("Community Shaders (1)\n{normal}")));
+    }
+}
+
+#[test]
 fn a_run_changes_textures_and_leaves_originals_alone() {
     let g = Game::new();
     let originals = || hashes(&g.s.instance, &g.s.output);
@@ -238,7 +440,9 @@ fn arrays_and_volumes_are_listed_and_replace_ordinary_results() {
     assert!(!done.contains("a look"), "{done}");
     let report = g.report();
     assert!(report.contains("0 errors"), "{report}");
-    assert!(report.contains(&format!("not an ordinary texture (2)\n{A}\n{B}")));
+    assert!(report.contains(&format!(
+        "not an ordinary texture (2)\n\nVanilla (2)\n{A}\n{B}"
+    )));
     assert!(!report.contains(Skip::Unread.text()));
 
     write(g.high().join(A), dds(32));
@@ -597,6 +801,9 @@ fn archives_can_be_left_out() {
     g.s.advanced.include_bsa = false;
     g.run();
     assert!(!g.out(C).exists());
+    assert!(g.report().contains(&format!(
+        "Archives are switched off (1)\n\nVanilla (1)\n{C}"
+    )));
     assert!(g.out(A).exists());
 }
 

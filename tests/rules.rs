@@ -774,6 +774,14 @@ fn whole_sets_are_ignored() {
         ..texture(Shine, 4096)
     };
     for (fact, reason) in [
+        (texture(Feature2, 4096), Skip::PbrOff),
+        (
+            Fact {
+                types: [Complex, Rmaos].into(),
+                ..f.clone()
+            },
+            Skip::PbrOff,
+        ),
         (
             Fact {
                 pbr: true,

@@ -25,6 +25,9 @@ fn no_file_gives_defaults_and_first_save_round_trips() {
         "preset = \"make-mipmaps\" # make-mipmaps, make-mipmaps-compress, quality, balanced, performance, custom",
         "# max: a size, \"none\", \"half\", \"quarter\", \"colour\", \"half-colour\" or \"quarter-colour\"",
         "colour = { max = 2048, min = 256 }",
+        "[resize.sizes]\n# Vanilla\ncolour =",
+        "# Complex material\ncomplex =",
+        "# Community Shaders\npbr-colour =",
         "mode = \"add\" # add or rebuild",
         "summary_first = false # show what would change before writing",
         "complete_at = 4 # a chain that ends at this size or smaller needs no more mips",
@@ -40,6 +43,23 @@ fn no_file_gives_defaults_and_first_save_round_trips() {
     assert_eq!(Config::load(&path).unwrap().settings, Settings::default());
     config.save().unwrap();
     assert_eq!(fs::read_to_string(path).unwrap(), text);
+}
+
+#[test]
+fn existing_sizes_keep_their_own_comments() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mippr.toml");
+    fs::write(
+        &path,
+        "[resize.sizes]\n# My sizes\ncolour = { max = 1024 }\n",
+    )
+    .unwrap();
+    let mut config = Config::load(&path).unwrap();
+    config.settings.sizes.get_mut(&Type::Complex).unwrap().max = Max::Side(512);
+    config.save().unwrap();
+    let text = fs::read_to_string(path).unwrap();
+    assert!(text.contains("# My sizes\ncolour"));
+    assert!(!text.contains("# Vanilla") && !text.contains("# Complex material"));
 }
 
 #[test]

@@ -1,4 +1,4 @@
-use crate::settings::{Kind, Line, Match, Max, MipMode, Rule, Settings, Type};
+use crate::settings::{Family, Kind, Line, Match, Max, MipMode, Rule, Settings, Type};
 use globset::{Glob, GlobBuilder, GlobMatcher};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
@@ -17,6 +17,7 @@ pub struct Fact {
     pub types: BTreeSet<Type>,
     pub named: bool,
     pub pbr: bool,
+    pub normal_flow: bool,
     pub kinds: BTreeSet<Kind>,
     pub meshes: Vec<Arc<str>>,
     pub one_way: bool,
@@ -42,6 +43,30 @@ impl Default for Fact {
 }
 
 impl Fact {
+    pub fn family(&self) -> Family {
+        if self.pbr || self.normal_flow {
+            Family::CommunityShaders
+        } else {
+            self.types
+                .iter()
+                .map(|ty| ty.family())
+                .max()
+                .unwrap_or(Family::Vanilla)
+        }
+    }
+
+    pub(crate) fn excluded(&self, s: &Settings) -> Option<Skip> {
+        let family = self.family();
+        if family.included(s) {
+            return None;
+        }
+        Some(match family {
+            Family::Complex => Skip::ComplexOff,
+            Family::CommunityShaders => Skip::PbrOff,
+            Family::Vanilla => unreachable!(),
+        })
+    }
+
     pub(crate) fn unread() -> Self {
         Self {
             path: String::new(),
@@ -49,6 +74,7 @@ impl Fact {
             types: BTreeSet::new(),
             named: true,
             pbr: false,
+            normal_flow: false,
             kinds: BTreeSet::new(),
             meshes: Vec::new(),
             one_way: true,
@@ -204,8 +230,7 @@ impl Skip {
     pub fn text(self) -> &'static str {
         match self {
             Self::NotNamed => "no mesh, plugin or settings file names it",
-            Self::PbrOff => "True PBR textures are switched off",
-            Self::ComplexOff => "complex material is switched off",
+            Self::PbrOff | Self::ComplexOff => "switched off under Textures",
             Self::Unread => "it could not be read",
             Self::Unclear => "its use is unclear, so its mips were left alone",
             Self::SeveralTypes => "it is used in several ways, so its mips were left alone",
@@ -305,10 +330,8 @@ fn plan_one(
     let mut edit = Edit::default();
     if !fact.named {
         edit.skips.push(Skip::NotNamed);
-    } else if fact.pbr && !s.pbr {
-        edit.skips.push(Skip::PbrOff);
-    } else if !s.complex && fact.types.contains(&Type::Complex) {
-        edit.skips.push(Skip::ComplexOff);
+    } else if let Some(reason) = fact.excluded(s) {
+        edit.skips.push(reason);
     } else if fact.levels.is_empty() {
         edit.skips.push(Skip::Unread);
     }

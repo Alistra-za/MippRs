@@ -4,7 +4,7 @@ mod report;
 mod scan;
 
 use crate::{
-    files::Files,
+    files::{Files, Heads},
     output::{self, Gone, Output, Put},
     settings::Settings,
     window::{List, Runner, Status},
@@ -372,16 +372,24 @@ fn execute(host: &Host, c: &Control, s: &mut Settings, prepare: bool) -> Result<
     inst.leave_out = Some(s.output.clone());
     let files = Files::new();
     let read = |settings: &Settings| {
-        let scan =
-            scan::collect(host, c, inst.clone(), settings.advanced.include_bsa).map_err(|e| {
-                if c.stopped() {
-                    "Cancelled.".to_owned()
-                } else {
-                    e
-                }
-            })?;
+        let cache = Heads::open(&host.data.join("heads.json"));
+        let scan = scan::collect(
+            host,
+            c,
+            inst.clone(),
+            settings.advanced.include_bsa,
+            &files,
+            &cache,
+        )
+        .map_err(|e| {
+            if c.stopped() {
+                "Cancelled.".to_owned()
+            } else {
+                e
+            }
+        })?;
         c.check()?;
-        let headers = plan::read_headers(host, c, settings, &files, &scan)?;
+        let headers = plan::read_headers(&cache, c, settings, &files, &scan)?;
         Ok::<_, String>((scan, headers))
     };
     let (out, prepared) = if prepare {
@@ -458,10 +466,10 @@ fn execute(host: &Host, c: &Control, s: &mut Settings, prepare: bool) -> Result<
             ));
         }
         if s.advanced.summary_first {
-            report.save(&host.report, s, Some(&plan), "Preview")?;
+            let summary = report.save(&host.report, s, Some(&plan), "Preview")?;
             c.ask(
                 format!(
-                    "{} would change and need {}. {} Write them now?",
+                    "{} would change and need {}. {summary}. {} Write them now?",
                     textures(plan.writes.len()),
                     size(plan.bytes),
                     report
@@ -577,7 +585,7 @@ fn apply(
                 Ok((put, len, note)) => {
                     completed += 1;
                     if put == Put::Written {
-                        report.changed(&w.path, w.bytes, len);
+                        report.changed(w.family, &w.path, w.bytes, len);
                     }
                     if let Some(note) = note {
                         report.line("Normal maps", format_args!("{} — {note}", w.path));

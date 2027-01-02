@@ -55,19 +55,31 @@ Start becomes Cancel while it runs, with phase, count and a bar. Cancel finishes
 MO2 or the game running is fine. Started from inside MO2, where the mods appear merged into the game folder, the app says to start it on its own and does nothing. (Call) If PGPatcher is running when Start is pressed the app waits and says so, because its output is half written. (Call)
 
 ## What a texture is
-Types come from the winning meshes first, then winning plugin texture sets and other plugin records, then PBR JSON files (PGPatcher's `PBRNifPatcher` and Community Shaders' `PBRTextureSets` and `PBRMaterialObjects`). The file name only settles the type of a texture that something names without saying its slot.
+Types come from the winning meshes first, then winning plugin texture sets and other plugin records, then PBR JSON files (PGPatcher's `PBRNifPatcher` and Community Shaders' `PBRTextureSets` and `PBRMaterialObjects`). File endings help with the special slots below and with references that have no slot. Slots here start at 0, with texture set records mapped to mesh slots.
 
 | Type | Textures | New mips made as |
 |---|---|---|
-| Colour | slot 1 diffuse; effect shader source; the `_i` inner layer of multilayer parallax | colour, by alpha use |
-| Normal maps | slot 2, tangent or model space | normal or model-space normal |
+| **Vanilla** | | |
+| Colour | slot 0 diffuse, effect shader source, the `_i` inner layer of multilayer parallax | colour, by alpha use |
+| Normal maps | slot 1, tangent or model space | normal or model-space normal, hair normal + flow: stored data |
 | Shine and glow | specular, environment mask, glow, `_sk` and other light-through maps, PBR glow | glow, `_sk` and light-through maps: colour with `Data`; specular and masks: stored data |
 | Parallax | height maps, PBR displacement too | stored data |
 | Cubemaps | environment cubes | none yet |
+| **Complex material** | | |
 | Complex material | an environment mask that Tessalith's rules recognise as complex material | stored data |
-| PBR colour, PBR normal, RMAOS | slots 1, 2, 6 of a True PBR shape | colour, normal, stored data |
-| Feature 1 | PBR slot 7: coat normal and roughness, or fuzz | coat: normal, with roughness kept in alpha; fuzz: colour with `Data` |
-| Feature 2 | PBR slot 8: subsurface or coat colour | colour with `Data` |
+| **Community Shaders** | | |
+| PBR colour, PBR normal | slots 0 and 1 of a True PBR shape | colour, normal |
+| RMAOS | True PBR slot 5 or an Advanced Skin `_rfaos` map in slot 5 | stored data |
+| Feature 1 | True PBR slot 6 (coat normal and roughness or fuzz), wet skin `_wet` in slot 6 | coat and wet skin use normal with alpha kept, fuzz uses colour with `Data` |
+| Feature 2 | True PBR slot 7 (subsurface or coat colour), hair `_flow` in slot 7 | colour with `Data` for True PBR, stored data for flow |
+
+On shapes without the True PBR flag and in texture sets, endings before `.dds` ignore case. Skip the complex material test for `_rfaos`. Use `_wet` for shader type 4, 5 or unknown and `_flow` for type 6 or unknown. With back lighting (SLSF2 bit 27), hair uses slot 7 as stored data whatever its name. Without the `_flow` ending it still uses Shine and glow and counts as Vanilla.
+
+**Hair normal + flow** packs normal X and Y in red and green and flow X and Y in blue and alpha. A slot 1 map qualifies if the winning JSON beside it (`x_n.json` for `x_n.dds`) has `"normal_flow": true` or a winning mesh uses it on a Lighting hair shape (type 6) and contains `CSHairNormalFlow`. Missing, false or damaged JSON gives no mark. The name marks the whole mesh. Search the first 64 KiB of loose meshes and read archived meshes through the archive reader. Check only hair meshes, in parallel with the same progress and cancellation as texture headers. Cache the result by size and date. An unreadable mesh gives no mark.
+
+An ordinary normal use elsewhere does not override the mark or count as a second use. Keep the Normal maps size, average each channel separately, use BC7 for compression and never use this file to bake roughness.
+
+For switches and reports, True PBR files, packed hair normal + flow and files with any Community Shaders type count as Community Shaders. Complex material comes next, then Vanilla. True PBR glow and height maps use the sizes for Shine and glow and Parallax. The preview and final report give all three counts. Planned, changed and skipped files appear under their family with a count, omitting empty families.
 
 - A texture used in several types counts as the type of its lowest slot for rules, takes the larger of the sizes, and its mips are left alone, missing ones too. (Call)
 - **Used but unclear:** sized as Colour, mips untouched, never compressed. (Call for compression)
@@ -150,20 +162,27 @@ The main window shows the setting. *Default* is the general default, but the pre
 
 The two Include switches and the folders belong to no preset: changing them keeps the preset, and a preset leaves them as they are. *Restore defaults* resets the main window except the folders.
 
-Starting sizes (calls, easy to change):
+**Starting sizes**
+
 | Type | Quality | Balanced | Performance |
 |---|---|---|---|
-| Colour, normal, PBR colour, PBR normal | 4096 | 2048 | 1024 |
+| **Vanilla** | | | |
+| Colour, Normal maps | 4096 | 2048 | 1024 |
 | Shine and glow | 2048 | 1024 | 512 |
-| Parallax (owner) | quarter of colour | quarter of colour | quarter of colour |
-| Complex material | 2048 | 1024 | 512 |
+| Parallax | Quarter of colour | Quarter of colour | Quarter of colour |
 | Cubemaps | 1024 | 512 | 256 |
-| RMAOS, Feature 1, Feature 2 | 2048 | half of colour | half of colour |
+| **Complex material** | | | |
+| Complex material | 2048 | 1024 | 512 |
+| **Community Shaders** | | | |
+| PBR colour, PBR normal | 4096 | 2048 | 1024 |
+| RMAOS, Feature 1, Feature 2 | 2048 | Half of colour | Half of colour |
 
 Min is 256 everywhere, 128 for cubemaps.
 
-- **Include True PBR textures** off: PBR textures are not touched by anything, rules included, and their rows disappear.
-- **Include complex material textures** off: the same for the complex `_m` only; the colour and normal beside it are ordinary textures.
+- **Include complex material** covers the complex mask. The colour and normal beside it usually belong to Vanilla.
+- **Include Community Shaders** covers True PBR, Advanced Skin and hair flow.
+- Turning either switch off hides that family in Resize and leaves its textures alone, even in rules.
+- A new `mippr.toml` has a comment above each family in `[resize.sizes]`. Existing files keep their comments and the `pbr` key still controls Community Shaders.
 - Both off: *Bake normals* disappears, here and in the rules.
 - A switched-off part is greyed but still editable.
 
@@ -172,6 +191,7 @@ Min is 256 everywhere, 128 for cubemaps.
 - A new rule goes on top of its group. It can be moved within its group or removed. Changing what a rule matches by moves it to that group. (Call)
 - It can have a display name and a note. The list shows the name, or what the rule matches when there is none; the note shows as its tooltip. Both are free text and change nothing else.
 - A rule holds one line per type, or "All types", with *+ Add type*. Resize, Mips and Compression each have a *Use* list with Default, On and Off. Resize also has Max and Min. Mips has Build (Default, Add missing or Rebuild), Bake and Fill.
+- Show All types first, then the families in Resize order. Hide empty headings. Changing type moves the line with its keyboard focus and leaves the file order alone. The type list has the same headings and arrow keys skip them.
 - A rule without a line for the texture's type does not fit it, so a later rule can. A line for the exact type beats "All types" in the same rule. (Call)
 - Each field starts at **Default**. Read it from the winning line, then the matching line in *All textures*, then the main window. On and Off override the main switch. A rule can use the main sizes even when Resize is off there. Bake and Fill offer only Default and Off. Each needs its main switch on and neither line set to Off. The Include switches always win.
 - The group heading shows "(off)" for a main switch that is off. Fields are greyed when their function is off for that line and stay editable. *Use* is always bright.

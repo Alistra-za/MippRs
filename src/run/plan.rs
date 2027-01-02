@@ -3,14 +3,14 @@ use super::{
     decide::{decide, Decision, Now, Source, Sources},
     guarded,
     scan::Scan,
-    Control, Host, Report,
+    Control, Report,
 };
 use crate::{
     facts::{Found, Place, Probe},
     files::{Files, Head, Heads, Stamp, NOT_ORDINARY},
     output::{Entry, Origin, Output},
     rules::{self, Edit, Fact},
-    settings::{Settings, Type},
+    settings::{Family, Settings, Type},
     work::{self, Job, NormalId},
 };
 use engine::policy::SourceStamp;
@@ -19,6 +19,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 pub(super) struct Write {
+    pub family: Family,
     pub path: String,
     pub place: Place,
     pub bytes: u64,
@@ -41,9 +42,6 @@ pub(super) struct Header {
     bytes: u64,
     head: Result<Head, String>,
 }
-fn excluded(f: &Fact, s: &Settings) -> bool {
-    f.pbr && !s.pbr || !s.complex && f.types.contains(&Type::Complex)
-}
 
 fn archive_stamps(
     found: &[Found],
@@ -59,7 +57,7 @@ fn archive_stamps(
 }
 
 pub(super) fn read_headers(
-    host: &Host,
+    cache: &Heads,
     c: &Control,
     s: &Settings,
     files: &Files,
@@ -67,9 +65,14 @@ pub(super) fn read_headers(
 ) -> Result<Vec<Option<Header>>, String> {
     let found = &scan.found;
     let total = found.len();
-    let progress = |done| c.phase("Reading texture headers", done, total);
+    let progress = |done| {
+        c.phase(
+            "Reading texture headers",
+            scan.checked + done,
+            scan.checked + total,
+        )
+    };
     progress(0);
-    let cache = Heads::open(&host.data.join("heads.json"));
     let stamps = archive_stamps(found, |path| {
         if c.stopped() {
             None
@@ -88,7 +91,7 @@ pub(super) fn read_headers(
             .par_iter()
             .with_min_len(16)
             .map_init(PathBuf::new, |file, t| {
-                if c.stopped() || !t.fact.named || excluded(&t.fact, s) {
+                if c.stopped() || !t.fact.named || t.fact.excluded(s).is_some() {
                     return None;
                 }
                 let path = &t.fact.path;
@@ -171,9 +174,16 @@ pub(super) fn read_headers(
 fn fill_facts(scan: &mut Scan, headers: &mut [Option<Header>], s: &Settings, report: &mut Report) {
     for (t, header) in scan.found.iter_mut().zip(headers) {
         let f = &mut t.fact;
-        if !f.named || excluded(f, s) {
+        if !f.named || f.excluded(s).is_some() {
             *header = None;
             continue;
+        }
+        if !f.normal_flow {
+            if let Some(reason) = scan.unread_json.get(&f.path) {
+                *header = None;
+                report.error(&f.path, reason);
+                continue;
+            }
         }
         let Some(h) = header else {
             let reason = if t.place.in_archive && !scan.archived.contains_key(&f.path) {
@@ -192,7 +202,7 @@ fn fill_facts(scan: &mut Scan, headers: &mut [Option<Header>], s: &Settings, rep
                     f.primary = Some(Type::Complex);
                 }
             }
-            if !excluded(f, s) {
+            if f.excluded(s).is_none() {
                 f.levels = head.levels.clone();
                 f.cube = head.cube;
                 f.block = head.block;
@@ -228,7 +238,7 @@ fn parts(
             .enumerate()
             .filter(|&(i, fact)| {
                 fact.named
-                    && !excluded(fact, s)
+                    && fact.excluded(s).is_none()
                     && !fact.levels.is_empty()
                     && !has(&edits[i])
                     && previous.get(&fact.path).is_some_and(had)
@@ -343,6 +353,7 @@ impl Inputs<'_> {
             work::memory(head, h.bytes, normal_size, &job)
         };
         Ok(Write {
+            family: f.family(),
             path: f.path.clone(),
             place: place.clone(),
             bytes: h.bytes,
@@ -412,7 +423,7 @@ pub(super) fn build(
         let read = match headers[i].as_ref().map(|h| &h.head) {
             Some(Ok(_)) => true,
             Some(Err(reason)) if reason == NOT_ORDINARY => {
-                report.line(NOT_ORDINARY, path);
+                report.skipped(NOT_ORDINARY, f.family(), path);
                 edit.skips.clear();
                 true
             }
@@ -423,9 +434,9 @@ pub(super) fn build(
             None => false,
         };
         for skip in &edit.skips {
-            report.line(skip.text(), path);
+            report.skipped(skip.text(), f.family(), path);
         }
-        let excluded = excluded(f, s);
+        let excluded = f.excluded(s).is_some();
         let place = &scan.found[i].place;
         let same = before.as_ref().is_some_and(|e| {
             place.root == e.source.root && place.in_archive == e.source.in_archive
@@ -443,13 +454,13 @@ pub(super) fn build(
         let mut unread = f.named && !excluded && !read;
         let mut current = false;
         let mut write = None;
-        if let Some(mips) = edit.mips.as_mut().filter(|m| m.bake && !s.pbr) {
+        if let Some(mips) = edit.mips.as_mut().filter(|m| m.bake) {
             if let Some(n) = scan.found[i]
                 .normal
                 .as_deref()
                 .and_then(|p| inputs.by_name.get(p))
             {
-                mips.bake = !facts[*n].pbr;
+                mips.bake = facts[*n].excluded(s).is_none();
             }
         }
         if edit.changes() {
@@ -488,8 +499,8 @@ pub(super) fn build(
             Decision::Nothing => {}
         }
     }
-    for path in &scan.excluded {
-        report.line("Archives are switched off", path);
+    for (path, family) in &scan.excluded {
+        report.skipped("Archives are switched off", *family, path);
     }
     for (i, (path, e)) in previous.into_iter().enumerate() {
         progress(facts.len() + i)?;

@@ -3,6 +3,47 @@ use std::path::PathBuf;
 
 use engine::config::Effort;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Family {
+    Vanilla,
+    Complex,
+    CommunityShaders,
+}
+
+impl Family {
+    pub const ALL: [Self; 3] = [Self::Vanilla, Self::Complex, Self::CommunityShaders];
+
+    pub(crate) fn included(self, s: &Settings) -> bool {
+        match self {
+            Self::Vanilla => true,
+            Self::Complex => s.complex,
+            Self::CommunityShaders => s.pbr,
+        }
+    }
+
+    pub(crate) fn in_sentence(self) -> &'static str {
+        match self {
+            Self::Complex => "complex material",
+            _ => self.label(),
+        }
+    }
+
+    pub(crate) fn heading(self) -> &'static str {
+        match self {
+            Self::Complex => "Complex",
+            _ => self.label(),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Vanilla => "Vanilla",
+            Self::Complex => "Complex material",
+            Self::CommunityShaders => "Community Shaders",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Type {
     Colour,
@@ -19,6 +60,18 @@ pub enum Type {
 }
 
 impl Type {
+    pub fn family(self) -> Family {
+        match self {
+            Self::Colour | Self::Normal | Self::Shine | Self::Parallax | Self::Cubemap => {
+                Family::Vanilla
+            }
+            Self::Complex => Family::Complex,
+            Self::PbrColour | Self::PbrNormal | Self::Rmaos | Self::Feature1 | Self::Feature2 => {
+                Family::CommunityShaders
+            }
+        }
+    }
+
     pub const ALL: [Type; 11] = {
         use Type::*;
         [
@@ -34,7 +87,7 @@ impl Type {
             Self::Shine => ("shine", "Shine and glow"),
             Self::Parallax => ("parallax", "Parallax"),
             Self::Cubemap => ("cubemap", "Cubemaps"),
-            Self::Complex => ("complex", "Complex material"),
+            Self::Complex => ("complex", Family::Complex.label()),
             Self::PbrColour => ("pbr-colour", "PBR colour"),
             Self::PbrNormal => ("pbr-normal", "PBR normal"),
             Self::Rmaos => ("rmaos", "RMAOS"),
@@ -49,13 +102,6 @@ impl Type {
 
     pub fn label(self) -> &'static str {
         self.id_and_label().1
-    }
-
-    pub fn is_pbr(self) -> bool {
-        matches!(
-            self,
-            Self::PbrColour | Self::PbrNormal | Self::Rmaos | Self::Feature1 | Self::Feature2
-        )
     }
 
     pub fn is_colour(self) -> bool {

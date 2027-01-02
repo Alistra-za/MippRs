@@ -1,6 +1,6 @@
 use eframe::egui::{self, vec2, Button, RichText, Ui};
 
-use super::main_ui::{combo, group, max_text, maxes, type_tip, MINS};
+use super::main_ui::{combo, combo_list, family_heading, group, max_text, maxes, type_tip, MINS};
 use super::{App, Available};
 use crate::rules::check_path;
 use crate::settings::{Kind, Line, Match, Max, MipMode, Rule, Settings, Type};
@@ -352,7 +352,11 @@ impl Columns {
             .collect::<Vec<_>>();
         let mut remove = None;
         let can_remove = lines.len() > 1;
-        for (i, line) in lines.iter_mut().enumerate() {
+        let mut order: Vec<_> = lines.iter_mut().enumerate().collect();
+        order.sort_by_key(|(_, line)| line.ty);
+        let mut previous = None;
+        for (i, line) in order {
+            family_heading(ui, &mut previous, line.ty.map(Type::family));
             ui.horizontal(|ui| {
                 let current = line.ty;
                 let name = type_name(current);
@@ -360,18 +364,23 @@ impl Columns {
                     .into_iter()
                     .chain(Type::ALL.map(Some))
                     .filter(|ty| *ty == current || unused.contains(ty));
-                combo(
+                let response = combo_list(
                     ui,
-                    &format!("{name} type"),
+                    ("type", i),
                     self.ty,
                     &mut line.ty,
                     options,
                     |t| type_name(*t).into(),
+                    |t| t.map(Type::family),
                 )
+                .accessible_name(format!("{name} type"))
                 .on_hover_text(line.ty.map_or(
                     "This line applies to all types without their own line.",
                     type_tip,
                 ));
+                if line.ty != current {
+                    response.request_focus();
+                }
                 // A colour cannot follow the colour; the planner would take the default.
                 if line.ty != current
                     && line.ty.is_some_and(Type::is_colour)

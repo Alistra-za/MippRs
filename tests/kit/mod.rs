@@ -15,6 +15,10 @@ pub const FACE: &str = "textures/actors/character/facegendata/tint/one.dds";
 pub const LIST: &str = "profiles/Default/modlist.txt";
 
 pub fn mesh(slots: &[&str]) -> Vec<u8> {
+    lighting_mesh(slots, 0, 0, &[])
+}
+
+pub fn lighting_mesh(slots: &[&str], ty: i32, flags: i32, strings: &[&str]) -> Vec<u8> {
     fn words(nums: &[i32]) -> Vec<u8> {
         nums.iter().flat_map(|n| n.to_le_bytes()).collect()
     }
@@ -26,13 +30,13 @@ pub fn mesh(slots: &[&str]) -> Vec<u8> {
         -1, 0, -1, 14, 0, 0, 0, one, 0, 0, 0, one, 0, 0, 0, one, one, -1, 0, 0, 0, 0, -1, 1, -1, 0,
         0, 0, 0, 0,
     ]);
-    let shader = words(&[
-        0,
+    let mut shader = words(&[
+        ty,
         -1,
         0,
         -1,
         i32::MIN,
-        33,
+        33 | flags,
         0,
         0,
         one,
@@ -53,6 +57,9 @@ pub fn mesh(slots: &[&str]) -> Vec<u8> {
         0,
         0,
     ]);
+    if ty == 6 {
+        shader.extend(words(&[one; 3]));
+    }
     let mut set = words(&[slots.len() as i32]);
     for s in slots {
         set.extend(sized(s));
@@ -74,10 +81,13 @@ pub fn mesh(slots: &[&str]) -> Vec<u8> {
         shape.len() as i32,
         shader.len() as i32,
         set.len() as i32,
-        0,
-        0,
-        0,
+        strings.len() as i32,
+        strings.iter().map(|s| s.len()).max().unwrap_or(0) as i32,
     ]));
+    for s in strings {
+        out.extend(sized(s));
+    }
+    out.extend(words(&[0]));
     out.extend(shape);
     out.extend(shader);
     out.extend(set);
@@ -129,7 +139,10 @@ pub fn write(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) {
     fs::write(path, bytes).unwrap();
 }
 pub fn archive(path: &Path, name: &str, side: u32) {
-    let bytes = dds(side);
+    archive_file(path, name, &dds(side));
+}
+
+pub fn archive_file(path: &Path, name: &str, bytes: &[u8]) {
     let mut tally = Tally::new(Layout {
         embed_names: false,
         ..Layout::TEXTURES
@@ -143,7 +156,7 @@ pub fn archive(path: &Path, name: &str, side: u32) {
         })
         .unwrap();
     write_archive(&mut File::create(path).unwrap(), &tally, |_, out| {
-        out.write_all(&bytes)
+        out.write_all(bytes)
     })
     .unwrap();
 }
