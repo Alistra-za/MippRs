@@ -483,6 +483,7 @@ fn closing_during_a_run_asks_and_waits() {
         assert!(!h.state_mut().close_requested());
         h.run();
         assert!(h.query_by_label("Stop and close").is_none());
+        h.get_by_label("Stopping after the textures in work");
         if asking {
             assert_eq!(trial.fake.0.borrow().answers, [2]);
         } else {

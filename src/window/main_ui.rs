@@ -13,10 +13,11 @@ impl App {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(100));
         }
+        if matches!(self.question, Some(Question::Stopping)) {
+            ui.label("Stopping after the textures in work");
+            ui.disable();
+        }
         egui::ScrollArea::vertical().show(ui, |ui| {
-            if matches!(self.question, Some(Question::Stopping)) {
-                ui.disable();
-            }
             ui.spacing_mut().item_spacing = vec2(8., 6.);
             ui.spacing_mut().interact_size.y = 26.;
             ui.add_enabled_ui(!running, |ui| {

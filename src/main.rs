@@ -9,11 +9,55 @@ use mipprs::window::{look, Available, Screen};
 use windows::core::{w, HSTRING};
 use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 fn inside_mo2() -> bool {
     modscan::mo2::detect_launch().is_some()
         // SAFETY: w! supplies a static, null-terminated name. We never use or free the handle.
         || unsafe { GetModuleHandleW(w!("usvfs_x64.dll")).is_ok() }
+}
+
+fn open_config(path: &Path) -> Result<(), String> {
+    let file = HSTRING::from(path);
+    // SAFETY: The null-terminated file name lives through the call. Other pointers are null or static.
+    let code =
+        unsafe { ShellExecuteW(None, w!("open"), &file, None, None, SW_SHOWNORMAL) }.0 as usize;
+    if let Some(mut command) = open_fallback(path, code)? {
+        return command
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("Could not open {}. {e}", path.display()));
+    }
+    Ok(())
+}
+
+fn open_fallback(path: &Path, code: usize) -> Result<Option<Command>, String> {
+    match code {
+        33.. => Ok(None),
+        31 => {
+            let mut command = Command::new("notepad.exe");
+            command.arg(path);
+            Ok(Some(command))
+        }
+        _ => Err(format!(
+            "Could not open {}. Windows error {code}.",
+            path.display()
+        )),
+    }
+}
+
+#[test]
+fn only_an_unassociated_file_opens_in_notepad() {
+    for file in ["mippr.toml", "mippr-report.txt"] {
+        let path = Path::new("folder with spaces").join(file);
+        let command = open_fallback(&path, 31).unwrap().unwrap();
+        assert_eq!(command.get_program(), "notepad.exe");
+        assert!(command.get_args().eq([path.as_os_str()]));
+        assert!(open_fallback(&path, 33).unwrap().is_none());
+        let error = open_fallback(&path, 32).unwrap_err();
+        assert!(error.contains(file) && error.contains("32"));
+    }
 }
 
 fn free_space(path: &Path) -> Option<u64> {
@@ -69,13 +113,7 @@ impl eframe::App for Window {
             return;
         };
         if let Some(path) = self.config_path.take() {
-            app.set_opener(move |file| {
-                Command::new("explorer.exe")
-                    .arg(path.with_file_name(file))
-                    .spawn()
-                    .map(|_| ())
-                    .map_err(|e| format!("Could not open {file}. {e}"))
-            });
+            app.set_opener(move |file| open_config(&path.with_file_name(file)));
         }
         if app.rules_open {
             let id = ViewportId::from_hash_of("rules");

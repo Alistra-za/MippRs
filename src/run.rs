@@ -15,6 +15,7 @@ use modscan::mo2::Instance;
 use plan::{Plan, Write};
 use rayon::prelude::*;
 use report::{size, textures, Report};
+use std::collections::{BTreeMap, HashSet};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::{
@@ -31,15 +32,41 @@ pub struct Host {
     pub processes: fn() -> Vec<String>,
 }
 
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct Planned<'a> {
+    pub fact: &'a crate::rules::Fact,
+    pub edit: &'a crate::rules::Edit,
+    pub make: Option<crate::facts::Make>,
+    pub in_archive: bool,
+    pub format: Option<&'a str>,
+    pub write: bool,
+}
+
+type Inspect = dyn Fn(
+        &mut dyn Iterator<Item = Planned<'_>>,
+        &BTreeMap<String, String>,
+        u64,
+    ) -> Option<HashSet<String>>
+    + Send
+    + Sync;
+
+struct Trial {
+    phase: Box<dyn Fn(&str) + Send + Sync>,
+    inspect: Box<Inspect>,
+}
+
 struct Control {
+    trial: Option<Arc<Trial>>,
     state: Mutex<(Status, Option<usize>)>,
     wake: Condvar,
     cancelled: AtomicBool,
 }
 
 impl Control {
-    fn new() -> Self {
+    fn new(trial: Option<Arc<Trial>>) -> Self {
         Self {
+            trial,
             state: Mutex::new((Status::Idle, None)),
             wake: Condvar::new(),
             cancelled: AtomicBool::new(false),
@@ -57,6 +84,9 @@ impl Control {
                 *t = total;
             }
             status => {
+                if let Some(trial) = &self.trial {
+                    (trial.phase)(phase);
+                }
                 *status = Status::Running {
                     phase: phase.into(),
                     done,
@@ -111,13 +141,29 @@ impl Worker {
     pub fn new(host: Host) -> Self {
         Self {
             host,
-            control: Arc::new(Control::new()),
+            control: Arc::new(Control::new(None)),
             thread: None,
         }
     }
     fn join(&mut self) {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
+        }
+    }
+    #[doc(hidden)]
+    pub fn trial(
+        host: Host,
+        phase: impl Fn(&str) + Send + Sync + 'static,
+        inspect: Box<Inspect>,
+    ) -> Self {
+        let trial = Trial {
+            phase: Box::new(phase),
+            inspect,
+        };
+        Self {
+            host,
+            control: Arc::new(Control::new(Some(Arc::new(trial)))),
+            thread: None,
         }
     }
 }
@@ -133,7 +179,7 @@ impl Runner for Worker {
             return Err("MippRs is already working.".into());
         }
         self.join();
-        let control = Arc::new(Control::new());
+        let control = Arc::new(Control::new(self.control.trial.clone()));
         control.phase("Reading your mods", 0, 0);
         let host = self.host.clone();
         let mut settings = s.clone();
@@ -253,6 +299,9 @@ fn execute(host: &Host, c: &Control, s: &mut Settings) -> Result<String, String>
         let files = Files::new();
         let plan = plan::build(host, c, s, &files, &out, scan, &mut report)?;
         c.check()?;
+        if c.trial.is_some() {
+            c.phase("Checking space", 0, 0);
+        }
         let free = (host.free_space)(&s.output)
             .ok_or("Could not check the free space on the output drive.")?;
         let need = plan.bytes.saturating_add(2_000_000_000);
@@ -356,6 +405,7 @@ fn apply(
     let mut writes = plan.writes.as_slice();
     let total = writes.len();
     let mut remaining = plan.bytes;
+    let mut completed = 0;
     let mut results = Vec::new();
     while !writes.is_empty() {
         c.check()?;
@@ -384,6 +434,7 @@ fn apply(
                     report.kept(&w.path, &at(), &why);
                 }
                 Ok((put, len, note)) => {
+                    completed += 1;
                     if put == Put::Written {
                         report.changed(&w.path, w.bytes, len);
                     }
@@ -412,6 +463,11 @@ fn apply(
         }
     }
     c.check()?;
+    if c.trial.is_some() && completed != total {
+        return Err(format!(
+            "Only {completed} of {total} textures are ready. See mippr-report.txt."
+        ));
+    }
     c.phase("Cleaning up", 0, plan.remove.len());
     for (i, path) in plan.remove.iter().enumerate() {
         c.check()?;

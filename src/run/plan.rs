@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     facts::{Found, Place, Probe},
-    files::{Files, Head, Heads, Stamp},
+    files::{Files, Head, Heads, Stamp, NOT_ORDINARY},
     output::{Entry, Origin, Output},
     rules::{self, Edit, Fact},
     settings::{Settings, Type},
@@ -39,7 +39,7 @@ pub(super) struct Plan {
 struct Header {
     stamp: Stamp,
     bytes: u64,
-    head: Option<Head>,
+    head: Result<Head, String>,
 }
 fn excluded(f: &Fact, s: &Settings) -> bool {
     f.pbr && !s.pbr || !s.complex && f.types.contains(&Type::Complex)
@@ -159,31 +159,28 @@ fn read_headers(
                 stamp.size
             };
             let f = &mut t.fact;
-            let head = match result {
-                Ok(head) => {
-                    if head.complex {
-                        f.types.remove(&Type::Shine);
-                        f.types.insert(Type::Complex);
-                        if f.primary == Some(Type::Shine) {
-                            f.primary = Some(Type::Complex);
-                        }
+            if let Ok(head) = &result {
+                if head.complex {
+                    f.types.remove(&Type::Shine);
+                    f.types.insert(Type::Complex);
+                    if f.primary == Some(Type::Shine) {
+                        f.primary = Some(Type::Complex);
                     }
-                    if !excluded(f, s) {
-                        f.levels = head.levels.clone();
-                        f.cube = head.cube;
-                        f.block = head.block;
-                        f.compressible = head.compressible;
-                        f.mips_possible = head.mips_possible;
-                        f.complex_grass = head.grass;
-                    }
-                    Some(head)
                 }
-                Err(e) => {
-                    report.error(&f.path, &e);
-                    None
+                if !excluded(f, s) {
+                    f.levels = head.levels.clone();
+                    f.cube = head.cube;
+                    f.block = head.block;
+                    f.compressible = head.compressible;
+                    f.mips_possible = head.mips_possible;
+                    f.complex_grass = head.grass;
                 }
-            };
-            headers[i] = Some(Header { stamp, bytes, head });
+            }
+            headers[i] = Some(Header {
+                stamp,
+                bytes,
+                head: result,
+            });
         }
     }
     c.phase("Reading texture headers", total, total);
@@ -236,7 +233,7 @@ impl Inputs<'_> {
         let h = self.headers[i]
             .as_ref()
             .ok_or("Could not read the texture.")?;
-        let head = h.head.as_ref().ok_or("Could not read the texture.")?;
+        let head = h.head.as_ref().map_err(String::as_str)?;
         let job = Job::new(
             edit,
             f.primary.unwrap_or(Type::Colour),
@@ -260,7 +257,7 @@ impl Inputs<'_> {
                 place: self.found[n].place.clone(),
                 stamp: info.stamp,
             });
-            normal_size = info.head.as_ref().map(|head| (head, info.bytes));
+            normal_size = info.head.as_ref().ok().map(|head| (head, info.bytes));
         }
         let place = &t.place;
         let folder = if place.in_archive {
@@ -326,6 +323,9 @@ pub(super) fn build(
     report: &mut Report,
 ) -> Result<Plan, String> {
     let headers = read_headers(host, c, s, files, &mut scan, report)?;
+    if c.trial.is_some() {
+        c.phase("Planning edits", 0, 0);
+    }
     let entries = out.entries();
     parts(s, c, &entries)?;
     let facts: Vec<_> = scan
@@ -349,12 +349,19 @@ pub(super) fn build(
     for (i, (f, edit)) in facts.iter().zip(&edits).enumerate() {
         c.check()?;
         let path = &f.path;
+        let before = previous.remove(path);
+        if let Some(Err(reason)) = headers[i].as_ref().map(|h| &h.head) {
+            if reason == NOT_ORDINARY {
+                report.line(NOT_ORDINARY, path);
+                continue;
+            }
+            report.error(path, reason);
+        }
         for skip in &edit.skips {
             report.line(skip.text(), path);
         }
-        let before = previous.remove(path);
         let excluded = excluded(f, s);
-        let read = headers[i].as_ref().is_some_and(|h| h.head.is_some());
+        let read = headers[i].as_ref().is_some_and(|h| h.head.is_ok());
         let place = &scan.found[i].place;
         let source = before.as_ref().map(|e| {
             if read && place.root == e.source.root && place.in_archive == e.source.in_archive {
@@ -424,5 +431,28 @@ pub(super) fn build(
     }
     plan.writes
         .sort_unstable_by_key(|w| std::cmp::Reverse(w.memory));
+    if let Some(trial) = &c.trial {
+        c.phase("Summarising the plan", 0, 0);
+        let mut writing = vec![false; facts.len()];
+        for w in &plan.writes {
+            writing[inputs.by_name[w.path.as_str()]] = true;
+        }
+        let mut rows = facts.iter().enumerate().map(|(i, fact)| super::Planned {
+            fact,
+            edit: &edits[i],
+            make: scan.found[i].make,
+            in_archive: scan.found[i].place.in_archive,
+            format: headers[i]
+                .as_ref()
+                .and_then(|h| h.head.as_ref().ok())
+                .map(|h| h.format.as_str()),
+            write: writing[i],
+        });
+        if let Some(selected) = (trial.inspect)(&mut rows, &scan.gaps, plan.bytes) {
+            plan.writes.retain(|w| selected.contains(&w.path));
+            plan.bytes = plan.writes.iter().map(|w| w.result).sum();
+            plan.remove.clear();
+        }
+    }
     Ok(plan)
 }

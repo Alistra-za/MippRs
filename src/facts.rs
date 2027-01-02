@@ -97,10 +97,12 @@ impl Shader {
             (true, 1) => (PbrNormal, M::Normal),
             (true, 3) => (Parallax, M::Stored),
             (true, 5) => (Rmaos, M::Stored),
-            (true, 6) if self.ty == Some(11) && self.second & (3 << 24) == 1 << 25 => {
+            (true, 6) if self.ty == Some(11) && self.second & (1 << 24) != 0 => {
+                (Feature1, M::Normal)
+            }
+            (true, 6) if self.ty == Some(11) && self.second & (1 << 25) != 0 => {
                 (Feature1, M::ColourData)
             }
-            (true, 6) => (Feature1, M::Normal),
             (true, 7) => (Feature2, M::ColourData),
             _ => return None,
         };
@@ -163,6 +165,25 @@ impl Texture {
         let f = &mut self.found.fact;
         f.meshes.push(path.clone());
         f.kinds.extend(kinds);
+    }
+
+    fn pbr_without_shape(&mut self, slot: u32, path: &str) {
+        if slot == 6 {
+            let make = if path.strip_suffix(".dds").unwrap_or(path).ends_with("_f") {
+                Make::ColourData
+            } else {
+                Make::Normal
+            };
+            self.typed(slot, true, Type::Feature1, Some(make));
+        } else {
+            self.slot(
+                Shader {
+                    second: TRUE_PBR,
+                    ..Shader::default()
+                },
+                slot,
+            );
+        }
     }
 
     fn slot(&mut self, shader: Shader, slot: u32) {
@@ -472,6 +493,8 @@ impl Collector {
             }
         }
         for (id, (slots, pbr, flags)) in txsts {
+            let kinds = links.get(&id);
+            let landscape = kinds.is_some_and(|k| k.contains(&Kind::Landscape));
             let mut apply = |path: Option<&str>, shape: Option<&ShapeView>| {
                 let mut shader = match shape {
                     Some(s) => Shader {
@@ -498,10 +521,17 @@ impl Collector {
                         let (path, kinds) = self.meshes.get_key_value(path).unwrap();
                         t.on_mesh(path, kinds);
                     }
-                    if let Some(kinds) = links.get(&id) {
+                    if let Some(kinds) = kinds {
                         t.found.fact.kinds.extend(kinds);
                     }
-                    t.slot(shader, slot as u32);
+                    let name = &rows.textures[i].path;
+                    if shape.is_none() && slot == 3 && !landscape && !name.ends_with("_p.dds") {
+                        t.typed(3, pbr, Type::Shine, Some(Make::Stored));
+                    } else if shape.is_none() && pbr {
+                        t.pbr_without_shape(slot as u32, name);
+                    } else {
+                        t.slot(shader, slot as u32);
+                    }
                     t.link(&slots, shader);
                 }
             };
@@ -606,17 +636,7 @@ impl Texture {
             if patcher.names(stem) {
                 f.named = true;
                 if !self.slotted && f.primary.is_none() {
-                    if rest.ends_with("_f") {
-                        self.typed(6, true, Type::Feature1, Some(Make::ColourData));
-                    } else {
-                        self.slot(
-                            Shader {
-                                second: TRUE_PBR,
-                                ..Shader::default()
-                            },
-                            slot,
-                        );
-                    }
+                    self.pbr_without_shape(slot, path);
                 }
                 return;
             }
@@ -666,13 +686,7 @@ impl Patcher {
                     match name {
                         Named::Put { slot, path } => {
                             if let Some(t) = paths.get(&path).and_then(|&id| textures.get_mut(id)) {
-                                t.slot(
-                                    Shader {
-                                        second: TRUE_PBR,
-                                        ..Shader::default()
-                                    },
-                                    slot,
-                                );
+                                t.pbr_without_shape(slot, &path);
                             }
                         }
                         Named::Stem { stem, .. } => {

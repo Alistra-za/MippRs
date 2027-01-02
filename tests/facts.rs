@@ -151,7 +151,7 @@ fn pbr_slots() {
         (3, Some(Parallax), Some(M::Stored)),
         (4, None, None),
         (5, Some(Rmaos), Some(M::Stored)),
-        (6, Some(Feature1), Some(M::Normal)),
+        (6, None, None),
         (7, Some(Feature2), Some(M::ColourData)),
         (8, None, None),
     ] {
@@ -180,17 +180,20 @@ fn effect_slots() {
 
 #[test]
 fn coat_and_fuzz_differ() {
-    for (shader, extra, make) in [
-        (11, 1 << 24, M::Normal),
-        (11, 0, M::ColourData),
-        (0, 0, M::Normal),
+    for (shader, flags, make) in [
+        (11, 1 << 24, Some(M::Normal)),
+        (11, 3 << 24, Some(M::Normal)),
+        (11, 1 << 25, Some(M::ColourData)),
+        (11, 0, None),
+        (0, 1 << 24, None),
+        (0, 1 << 25, None),
     ] {
         let f = single(TextureUse {
             shader_type: Some(shader),
-            slsf2: Some((1 << 23) | (1 << 25) | extra),
-            ..lighting("a", 6)
+            slsf2: Some((1 << 23) | flags),
+            ..lighting("textures/pbr/a_f.dds", 6)
         });
-        assert_eq!(f.make, Some(make));
+        check(&f, make.map(|_| Feature1), make, Probe::None);
     }
 }
 
@@ -247,6 +250,38 @@ fn record(texture: &str, sig: &str, sub: &str, id: u32) -> RecordTexture {
         formid: id,
         edid: None,
         txst_flags: None,
+    }
+}
+
+#[test]
+fn txst_without_a_shape_distinguishes_detail_from_height() {
+    for (path, ty) in [
+        ("textures/femaleheaddetail_age40.dds", Shine),
+        ("textures/stone_p.dds", Parallax),
+        ("textures/stone_p_old.dds", Shine),
+    ] {
+        let mut s = Scan::new(&[path]);
+        s.records.push(record(path, "TXST", "TX04", 1));
+        check(&s.collect(&[])[0], Some(ty), Some(M::Stored), Probe::None);
+    }
+}
+
+#[test]
+fn pbr_slot_six_without_a_shape_uses_the_suffix() {
+    for (path, make) in [
+        ("textures/pbr/a_f.dds", M::ColourData),
+        ("textures/pbr/a.dds", M::Normal),
+    ] {
+        let mut s = Scan::new(&[path]);
+        s.records.push(record(path, "TXST", "TX06", 1));
+        check(&s.collect(&[])[0], Some(Feature1), Some(make), Probe::None);
+        s.records.clear();
+        s.patcher.files.push(file(
+            PbrKind::Patcher,
+            "a",
+            json!([{"slot7":path.trim_start_matches("textures/"), "match1":"wall.dds"}]),
+        ));
+        check(&s.collect(&[])[0], Some(Feature1), Some(make), Probe::None);
     }
 }
 
@@ -322,13 +357,15 @@ fn pbr_folder_by_suffix_and_put_by_slot() {
         "textures/pbr/bedrock/a_n.dds",
         "textures/pbr/b_f.dds",
         "textures/pbr/c_n.dds",
+        "textures/pbr/d.dds",
         "textures/pbr/unrelated.dds",
     ]);
     s.patcher.files.push(file(
         PbrKind::Patcher,
         "a",
         json!([
-            {"match_diffuse":"rock\\a","rename":"b"}, {"slot6":"pbr\\c_n.dds","match1":"wall.dds"}
+            {"match_diffuse":"rock\\a","rename":"b"},
+            {"slot6":"pbr\\c_n.dds","slot4":"pbr\\d.dds","match1":"wall.dds"}
         ]),
     ));
     let fs = s.collect(&[]);
@@ -336,9 +373,10 @@ fn pbr_folder_by_suffix_and_put_by_slot() {
     check(&fs[0], Some(Feature1), Some(M::ColourData), Probe::None);
     assert!(!fs[1].fact.named);
     check(&fs[2], Some(Rmaos), Some(M::Stored), Probe::None);
-    assert!(!fs[3].fact.named && fs[3].fact.pbr);
-    check(&fs[4], Some(PbrNormal), Some(M::Normal), Probe::None);
-    assert!(!fs[5].fact.named && !fs[5].fact.pbr);
+    check(&fs[3], Some(Parallax), Some(M::Stored), Probe::None);
+    assert!(!fs[4].fact.named && fs[4].fact.pbr);
+    check(&fs[5], Some(PbrNormal), Some(M::Normal), Probe::None);
+    assert!(!fs[6].fact.named && !fs[6].fact.pbr);
 }
 
 #[test]

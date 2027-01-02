@@ -87,6 +87,39 @@ fn turning_a_part_off_asks() {
 }
 
 #[test]
+fn arrays_and_volumes_are_listed_and_previous_results_stay() {
+    use texcore::dds::{dds_bytes, DdsDesc, Format, ResolvedHeader};
+
+    let g = Game::new();
+    g.run();
+    let previous = fs::read(g.out(A)).unwrap();
+    let mut array = dds_bytes(
+        &DdsDesc {
+            width: 4,
+            height: 4,
+            format: Format::Bc7,
+            srgb: false,
+            header: ResolvedHeader::Dx10,
+        },
+        &[vec![0; 16]],
+    )
+    .unwrap();
+    let mut volume = array.clone();
+    volume[132..136].copy_from_slice(&4u32.to_le_bytes());
+    array.extend_from_within(148..);
+    array[140..144].copy_from_slice(&2u32.to_le_bytes());
+    write(g.high().join(A), array);
+    write(g.low().join(B), volume);
+    let done = g.run();
+    assert_eq!(fs::read(g.out(A)).unwrap(), previous);
+    assert!(!done.contains("a look"), "{done}");
+    let report = g.report();
+    assert!(report.contains("0 errors"), "{report}");
+    assert!(report.contains(&format!("not an ordinary texture (2)\n{A}\n{B}")));
+    assert!(!report.contains(Skip::Unread.text()));
+}
+
+#[test]
 fn the_table_above() {
     let g = Game::new();
     g.run();

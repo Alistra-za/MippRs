@@ -273,7 +273,7 @@ fn mips(s: &Settings, fact: &Fact, line: &Line) -> Result<Option<Mips>, Skip> {
     if !fact.one_way || fact.types.len() > 1 {
         return Err(Skip::SeveralTypes);
     }
-    if fact.cube {
+    if fact.cube || ty == Type::Cubemap {
         return Err(Skip::Cube);
     }
     if fact.complex_grass {

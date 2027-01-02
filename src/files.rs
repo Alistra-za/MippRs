@@ -181,6 +181,8 @@ fn complex_material(
     Ok(alpha < 251.0 && (!grey || black))
 }
 
+pub(crate) const NOT_ORDINARY: &str = "not an ordinary texture";
+
 pub fn head(bytes: &[u8], probe: Probe) -> Result<Head, String> {
     inspect(bytes, bytes.len() as u64, probe, None)
 }
@@ -189,12 +191,10 @@ fn inspect(bytes: &[u8], len: u64, probe: Probe, file: Option<fs::File>) -> Resu
     catch_unwind(|| {
         use DdsPixelFormat::*;
         let dds = read_dds_header(bytes, len).map_err(|e| match e {
-            DdsError::Unsupported(reason) if reason == "volume texture" => {
-                "not an ordinary texture".to_owned()
-            }
+            DdsError::Unsupported(reason) if reason == "volume texture" => NOT_ORDINARY.to_owned(),
             _ => e.to_string(),
         })?;
-        check_shape(&dds).map_err(|_| "not an ordinary texture")?;
+        check_shape(&dds).map_err(|_| NOT_ORDINARY)?;
         if dds.levels.len() != dds.mip_count as usize {
             return Err("Too many mip levels.".to_owned());
         }

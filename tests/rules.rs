@@ -425,6 +425,7 @@ fn blocked_mips_say_why_only_when_they_were_needed() {
             },
             Skip::SeveralTypes,
         ),
+        (texture(Cubemap, 256), Skip::Cube),
         (
             Fact {
                 cube: true,
