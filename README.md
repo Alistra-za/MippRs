@@ -2,6 +2,11 @@
 
 # MippRs
 
+**Append-only DDS writing.** MippRs adds the missing mipmaps behind what is already in the file.
+The full-size texture and the author's own mipmaps stay byte for byte, so adding mipmaps costs them no quality.
+Resizing works the same way: it drops the largest levels and leaves the stored ones it keeps as they are.
+Only **Rebuild all** replaces the smaller levels, and only **Compress** and **Optimise** encode the whole texture again.
+
 MippRs is a Windows app for Skyrim SE and AE mods in Mod Organizer 2 (MO2).
 It reads your profile, including textures in BSA archives, and makes missing mipmaps by default.
 It can also rebuild mipmaps, shrink textures, compress uncompressed textures and optimise grey maps.
