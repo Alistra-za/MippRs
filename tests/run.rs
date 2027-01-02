@@ -126,6 +126,25 @@ fn unreadable_sidecar_keeps_the_last_result() {
 }
 
 #[test]
+fn archived_sidecar_marks_a_loose_normal_with_archives_off() {
+    let mut g = Game::new();
+    g.s.advanced.include_bsa = false;
+    let normal = "textures/hair_n.dds";
+    let bytes = dds(16);
+    write(g.low().join(normal), &bytes);
+    write(g.low().join("meshes/other.nif"), mesh(&["", normal]));
+    archive_file(
+        &g.low().join("Art - Textures.bsa"),
+        "textures/hair_n.json",
+        br#"{"normal_flow":true}"#,
+    );
+    g.run();
+    let result = fs::read(g.out(normal)).unwrap();
+    assert_eq!(result[bytes.len() + 2], 42, "{}", g.report());
+    assert!(!g.out(C).exists());
+}
+
+#[test]
 fn archived_hair_marker_or_sidecar_preserves_flow_in_slot_one() {
     let g = Game::new();
     let normal = "textures/hair_n.dds";
@@ -148,6 +167,36 @@ fn archived_hair_marker_or_sidecar_preserves_flow_in_slot_one() {
         let result = fs::read(g.out(normal)).unwrap_or_else(|_| panic!("{}", g.report()));
         assert_eq!(result[bytes.len() + 2], 42, "{}", g.report());
     }
+}
+
+#[test]
+fn mesh_cache_keeps_hits_and_drops_unused_paths_and_roots() {
+    let g = Game::new();
+    let normal = "textures/hair_n.dds";
+    write(g.low().join(normal), dds(16));
+    let hair = lighting_mesh(&["", normal], 6, 0, &[]);
+    let keep = "meshes/keep.nif";
+    let old = g.low().join("meshes/old.nif");
+    let other = g.high().join("meshes/other.nif");
+    write(g.low().join(keep), &hair);
+    write(&old, &hair);
+    write(&other, &hair);
+    let cache = || -> BTreeMap<PathBuf, BTreeMap<String, serde_json::Value>> {
+        let bytes = fs::read(g.host.data.join("heads.json")).unwrap();
+        let mut data: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        serde_json::from_value(data["hair"].take()).unwrap()
+    };
+    g.run();
+    let before = cache();
+    assert_eq!(before.len(), 2);
+    assert_eq!(before[&g.low()].len(), 2);
+    fs::remove_file(old).unwrap();
+    fs::remove_file(other).unwrap();
+    g.run();
+    let after = cache();
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[&g.low()].len(), 1);
+    assert_eq!(after[&g.low()][keep][1], false);
 }
 
 #[test]

@@ -286,7 +286,7 @@ pub(super) fn family_heading(ui: &mut Ui, previous: &mut Option<Family>, family:
         return;
     }
     if let Some(f) = family {
-        ui.label(RichText::new(f.heading()).small().strong());
+        ui.strong(f.heading());
     }
     *previous = family;
 }
@@ -380,6 +380,7 @@ fn resize(ui: &mut Ui, s: &mut Settings) {
         ui.multiply_opacity(0.45);
     }
     ui.spacing_mut().item_spacing.y = 2.;
+    ui.spacing_mut().interact_size.y = 24.;
     let max_width = 165.;
     let min_width = 68.;
     let label_width =

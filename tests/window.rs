@@ -792,10 +792,15 @@ fn fits_or_scrolls() {
     let mut h = trial.window();
     assert!(h.get_by_label(READY).rect().bottom() <= 720.);
     assert!(h.get_by_label("Feature 2 min").rect().bottom() <= 720.);
+    assert_eq!(
+        h.get_by_label("Vanilla").rect().height(),
+        h.get_by_label("Colour").rect().height()
+    );
     for (heading, field) in [("Max", "max"), ("Min", "min")] {
         let x = h.get_by_label(heading).rect().left();
         for ty in Type::ALL {
             let cell = h.get_by_label(&format!("{} {field}", ty.label())).rect();
+            assert!(cell.height() >= 24., "{ty:?} {field}: {cell:?}");
             assert!(
                 (cell.left() - x).abs() < 1.,
                 "{ty:?} {field}: {cell:?} vs {x}"
@@ -1048,7 +1053,7 @@ fn a_broken_config_offers_try_again_and_is_kept() {
 
 fn rules(app: App) -> Window {
     builder()
-        .with_size([960., 760.])
+        .with_size([960., 820.])
         .build_ui_state(|ui, app| app.rules_ui(ui), app)
 }
 
@@ -1099,6 +1104,7 @@ fn all_textures_stays_last_and_switches_work_by_mouse_and_keyboard() {
     }
     choose(&mut h, "All types resize", "On");
     click(&mut h, "Skin");
+    assert!(h.get_by_label("Remove rule").rect().bottom() <= 820.);
     let alpha = |h: &Window, name| text_in(h, h.get_by_label(name).rect()).fallback_color.a();
     assert_eq!(alpha(&h, "Colour max"), 255);
     assert_eq!(alpha(&h, "Colour build"), 115);
@@ -1634,7 +1640,7 @@ fn main_pictures() {
         assert_eq!(image.dimensions(), (760, 720));
         image.save(dir.join(file)).unwrap();
     }
-    let mut h = builder().with_size([960., 760.]).wgpu().build_ui_state(
+    let mut h = builder().with_size([960., 820.]).wgpu().build_ui_state(
         |ui, app| {
             ui.painter()
                 .rect_filled(ui.ctx().content_rect(), 0., ui.visuals().panel_fill);

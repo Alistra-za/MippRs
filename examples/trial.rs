@@ -157,6 +157,7 @@ impl Log {
         let mut loose = 0;
         let mut named = 0;
         let mut faces = 0;
+        let mut normal_flow = 0;
         for row in rows {
             let f = row.fact;
             let edit = row.edit;
@@ -166,6 +167,12 @@ impl Log {
                 faces += usize::from(f.path.starts_with("textures/actors/character/facegendata/"));
             }
             *types.entry(f.primary).or_default() += 1;
+            if f.normal_flow {
+                normal_flow += 1;
+                if normal_flow <= 30 {
+                    examples.entry("Hair normal + flow").or_default().push(row);
+                }
+            }
             for kind in &f.kinds {
                 *kinds.entry(*kind).or_default() += 1;
             }
@@ -213,7 +220,8 @@ impl Log {
         for ty in Type::ALL {
             writeln!(log, "{ty:?} {}", types.get(&Some(ty)).unwrap_or(&0)).unwrap();
         }
-        writeln!(log, "No type {}\n\nKinds", types.get(&None).unwrap_or(&0)).unwrap();
+        writeln!(log, "No type {}", types.get(&None).unwrap_or(&0)).unwrap();
+        writeln!(log, "Hair normal + flow {normal_flow}\n\nKinds").unwrap();
         for kind in Kind::ALL {
             writeln!(log, "{kind:?} {}", kinds.get(&kind).unwrap_or(&0)).unwrap();
         }
@@ -427,6 +435,33 @@ mod tests {
             .status
             .success());
         assert!(super::work_folder(&g.s.instance, &link).is_err());
+    }
+
+    #[test]
+    fn counts_all_packed_normals_and_shows_thirty_examples() {
+        let g = Game::new();
+        write(g.low().join("meshes/b.nif"), mesh(&["", B]));
+        for i in 0..31 {
+            let path = format!("textures/hair{i}_n.dds");
+            write(g.low().join(&path), dds(16));
+            write(
+                g.low().join(format!("meshes/hair{i}.nif")),
+                lighting_mesh(&["", &path], 6, 0, &["CSHairNormalFlow"]),
+            );
+        }
+        let work = g.dir.path().join("trial");
+        trial(&[
+            g.s.instance.display().to_string(),
+            g.s.profile.clone(),
+            work.display().to_string(),
+        ])
+        .unwrap();
+        let log = fs::read_to_string(work.join("trial.txt")).unwrap();
+        assert!(log.lines().any(|line| line == "Hair normal + flow 31"));
+        let (_, examples) = log.split_once("Hair normal + flow examples\n").unwrap();
+        let mut rows = examples.lines().take_while(|line| !line.is_empty());
+        assert_eq!(rows.clone().count(), 30);
+        assert!(rows.all(|row| row.starts_with("textures/hair")));
     }
 
     #[test]

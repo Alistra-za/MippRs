@@ -245,10 +245,13 @@ type ByPath = HashMap<String, Cached>;
 const VERSION: u32 = 1;
 
 #[derive(Serialize, Deserialize)]
+struct CachedHair(Stamp, bool, #[serde(skip)] AtomicBool);
+
+#[derive(Serialize, Deserialize)]
 struct Cache {
     version: u32,
     #[serde(default)]
-    hair: HashMap<PathBuf, HashMap<String, (Stamp, bool)>>,
+    hair: HashMap<PathBuf, HashMap<String, CachedHair>>,
     roots: HashMap<PathBuf, [ByPath; 3]>,
 }
 
@@ -287,7 +290,7 @@ impl Heads {
     pub(crate) fn hair_flow(&self, files: &Files, place: &Place, path: &str) -> Option<bool> {
         let file = source_path(place, path);
         let stamp = stamp(&file).ok()?;
-        if let Some(&(saved, marked)) = self
+        if let Some(CachedHair(saved, marked, used)) = self
             .cache
             .read()
             .unwrap()
@@ -295,8 +298,9 @@ impl Heads {
             .get(&place.root)
             .and_then(|m| m.get(path))
         {
-            if stamp == saved {
-                return Some(marked);
+            if stamp == *saved {
+                used.store(true, Ordering::Relaxed);
+                return Some(*marked);
             }
         }
         let bytes = if place.in_archive {
@@ -314,7 +318,10 @@ impl Heads {
             .hair
             .entry(place.root.clone())
             .or_default()
-            .insert(path.to_owned(), (stamp, marked));
+            .insert(
+                path.to_owned(),
+                CachedHair(stamp, marked, AtomicBool::new(true)),
+            );
         Some(marked)
     }
 
@@ -385,6 +392,10 @@ impl Heads {
 
     pub fn save(&self) -> io::Result<()> {
         let mut cache = self.cache.write().unwrap();
+        cache.hair.retain(|_, paths| {
+            paths.retain(|_, CachedHair(_, _, used)| used.load(Ordering::Relaxed));
+            !paths.is_empty()
+        });
         cache.roots.retain(|_, probes| {
             for paths in probes.iter_mut() {
                 paths.retain(|_, entry| entry.used.load(Ordering::Relaxed));

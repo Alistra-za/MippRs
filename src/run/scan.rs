@@ -90,11 +90,7 @@ impl Scan {
                 _ => self.gap(m.name, m.detail),
             }
         }
-        let bsas = if include_bsa {
-            archives::active_bsas(inst, &loose)?.0
-        } else {
-            Vec::new()
-        };
+        let bsas = archives::active_bsas(inst, &loose)?.0;
         for (name, detail) in r.problems {
             // An archive failure names the BSA itself. A mesh failure names the mesh (origin).
             let path = Path::new(&name);
@@ -157,7 +153,7 @@ impl Scan {
             }
         }
         check()?;
-        let faces = self.extra_files(&loose, bsas, &textures, control)?;
+        let faces = self.extra_files(&loose, bsas, &textures, include_bsa, control)?;
         check()?;
         let rows = Rows {
             textures: &textures,
@@ -198,6 +194,7 @@ impl Scan {
         loose: &[mo2::LooseOrigin],
         mut bsas: Vec<archives::ActiveBsa>,
         textures: &[modscan::facts::WinningTexture],
+        include_bsa: bool,
         control: &Control,
     ) -> Result<Vec<(String, PathBuf)>, ScanError> {
         let mut faces = HashMap::new();
@@ -232,7 +229,7 @@ impl Scan {
         if !bsas.is_empty() {
             let winners: HashMap<_, _> = textures
                 .iter()
-                .filter(|t| t.in_archive)
+                .filter(|t| include_bsa && t.in_archive)
                 .map(|t| (t.path.as_str(), Path::new(&t.root)))
                 .collect();
 
@@ -250,18 +247,15 @@ impl Scan {
                     }
                 };
                 for (i, item) in archive.items().iter().enumerate() {
-                    let json = item
-                        .name
-                        .as_bytes()
+                    let name = item.name.as_bytes();
+                    let json = name
                         .last_chunk::<5>()
                         .is_some_and(|s| s.eq_ignore_ascii_case(b".json"));
-                    if !json
-                        && !item
-                            .name
-                            .as_bytes()
+                    let dds = include_bsa
+                        && name
                             .last_chunk::<4>()
-                            .is_some_and(|s| s.eq_ignore_ascii_case(b".dds"))
-                    {
+                            .is_some_and(|s| s.eq_ignore_ascii_case(b".dds"));
+                    if !json && !dds {
                         continue;
                     }
                     path.clear();
