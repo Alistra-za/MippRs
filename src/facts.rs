@@ -579,7 +579,6 @@ impl Collector {
                         ..Shader::default()
                     },
                 };
-                let pbr_from_set = pbr && !shader.pbr();
                 if pbr {
                     shader.second |= TRUE_PBR;
                 }
@@ -610,7 +609,7 @@ impl Collector {
                         t.pbr_without_shape(slot as u32, name);
                     } else {
                         // The original shape cannot tell us whether the set enables fuzz.
-                        if slot == 3 && pbr_from_set {
+                        if slot == 3 && pbr {
                             t.found.fact.red_only = false;
                         }
                         t.slot(shader, slot as u32, name);

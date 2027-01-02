@@ -644,6 +644,10 @@ fn a_swap_goes_on_its_shape() {
         check(t, Some(Parallax), Some(M::Stored), Probe::None);
         assert_eq!(t.fact.red_only, t.fact.path == "height");
     }
+    s.records[3].edid = Some("Foo".into());
+    let fs = s.collect(&[]);
+    assert_eq!(fs[4].fact.path, "height");
+    assert!(!fs[4].fact.red_only);
 }
 
 #[test]

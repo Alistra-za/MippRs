@@ -520,13 +520,27 @@ fn grey_counts_only_top_level_colour_noise() {
 }
 
 #[test]
-fn grey_ignores_alpha_along_the_border() {
-    let mut pixels = vec![[90, 90, 90, 255]; 128 * 128];
+fn grey_allows_a_thin_border_with_lower_alpha() {
+    let mut pixels = vec![[90, 90, 90, 255]; 512 * 512];
     for (i, p) in pixels.iter_mut().enumerate() {
-        if matches!(i % 128, 0 | 127) || matches!(i / 128, 0 | 127) {
+        if matches!(i % 512, 0 | 511) || matches!(i / 512, 0 | 511) {
             p[3] = 220;
         }
     }
-    let bytes = dds_bytes(&desc(Format::Rgba8, 128, 128), &[pixels.concat()]).unwrap();
+    let bytes = dds_bytes(&desc(Format::Rgba8, 512, 512), &[pixels.concat()]).unwrap();
     assert!(mipprs::files::plain_grey(&bytes).unwrap());
+}
+
+#[test]
+fn grey_requires_average_alpha_of_at_least_251_in_the_top_level() {
+    for (alpha, ok) in [(0, false), (238, false), (239, true)] {
+        let mut pixels = [[70, 70, 70, 255]; 4];
+        pixels[0][3] = alpha;
+        let bytes = dds_bytes(
+            &desc(Format::Rgba8, 2, 2),
+            &[pixels.concat(), vec![70, 70, 70, 0]],
+        )
+        .unwrap();
+        assert_eq!(mipprs::files::plain_grey(&bytes).unwrap(), ok, "{alpha}");
+    }
 }

@@ -324,10 +324,14 @@ fn parts(
     s: &mut Settings,
     c: &Control,
     previous: &HashMap<String, Entry>,
-    facts: &[Fact],
+    facts: &mut [Fact],
+    mut check_grey: impl FnMut(&Settings, &mut [Fact]) -> Result<(), String>,
 ) -> Result<Vec<Edit>, String> {
-    let plan = |settings: &Settings| rules::plan(settings, facts).map_err(|bad| bad.message);
-    let mut edits = plan(s)?;
+    let plan = |settings: &Settings, facts: &[Fact]| {
+        rules::plan(settings, facts).map_err(|bad| bad.message)
+    };
+    check_grey(s, facts)?;
+    let mut edits = plan(s, facts)?;
     if previous.is_empty() {
         return Ok(edits);
     }
@@ -355,13 +359,18 @@ fn parts(
         }
         let mut trial = s.clone();
         *switch(&mut trial) = true;
-        let next = plan(&trial)?;
+        let mut next = plan(&trial, facts)?;
         if lost.any(|(i, _)| has(&next[i]))
             && c.ask(
                 format!("This removes the {name} from your last run. Keep them too?"),
                 &["Keep", "Remove", "Cancel"],
             )? == 0
         {
+            if !s.optimise && trial.optimise {
+                // Keep enables Optimise for new candidates too, which can change the next questions.
+                check_grey(&trial, facts)?;
+                next = plan(&trial, facts)?;
+            }
             *s = trial;
             edits = next;
         }
@@ -515,20 +524,7 @@ pub(super) fn build(
         .iter_mut()
         .map(|t| std::mem::replace(&mut t.fact, Fact::unread()))
         .collect();
-    let was_on = s.optimise;
-    read_grey(
-        c,
-        s,
-        (files, &cache),
-        &previous,
-        &scan.found,
-        &mut headers,
-        &mut facts,
-    )?;
-    c.phase("Planning edits", 0, 0);
-    let mut edits = parts(s, c, &previous, &facts)?;
-    if !was_on && s.optimise {
-        // Keep turns the switch on for all textures, including new ones.
+    let mut edits = parts(s, c, &previous, &mut facts, |s, facts| {
         read_grey(
             c,
             s,
@@ -536,10 +532,11 @@ pub(super) fn build(
             &previous,
             &scan.found,
             &mut headers,
-            &mut facts,
+            facts,
         )?;
-        edits = rules::plan(s, &facts).map_err(|bad| bad.message)?;
-    }
+        c.phase("Planning edits", 0, 0);
+        Ok(())
+    })?;
     drop(cache);
     let inputs = Inputs {
         found: &scan.found,

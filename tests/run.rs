@@ -1610,7 +1610,7 @@ fn optimise_checks_only_candidates_and_remembers_each_answer() {
 }
 
 #[test]
-fn grey_masks_can_have_alpha_but_black_with_height_stays_complex() {
+fn grey_masks_with_low_alpha_stay_unchanged_and_black_with_height_stays_complex() {
     let mut g = Game::new();
     g.s.mips = false;
     g.s.optimise = true;
@@ -1630,8 +1630,8 @@ fn grey_masks_can_have_alpha_but_black_with_height_stays_complex() {
     assert!(!g.out(B).exists());
     let cache = fs::read_to_string(g.host.data.join("heads.json")).unwrap();
     assert_eq!(cache.matches("\"complex\":true").count(), 1);
-    assert_eq!(cache.matches("\"grey\":").count(), 1);
-    assert!(g.out(A).exists(), "{}", g.report());
+    assert!(!g.out(A).exists(), "{}", g.report());
+    assert_eq!(cache.matches("\"grey\":false").count(), 1);
 }
 
 #[test]
@@ -1639,14 +1639,17 @@ fn keep_checks_only_changed_previous_grey_maps_before_asking() {
     let mut g = Game::new();
     g.s.mips = false;
     g.s.optimise = true;
+    g.s.compress = true;
+    write(g.high().join(A), dds(256));
     let mut grey = dds(128);
     grey[128..].as_chunks_mut::<4>().0.fill([70, 70, 70, 255]);
     write(g.low().join(B), &grey);
     write(g.low().join("meshes/b.nif"), mesh(&["", "", "", "", "", B]));
     g.run();
-    assert!(g.out(B).exists());
+    assert!(g.out(A).exists() && g.out(B).exists());
 
     g.s.optimise = false;
+    g.s.compress = false;
     write(g.high().join(B), &grey);
     write(g.high().join(A), &grey);
     write(g.low().join("meshes/a.nif"), mesh(&["", "", "", "", "", A]));
@@ -1659,8 +1662,14 @@ fn keep_checks_only_changed_previous_grey_maps_before_asking() {
     let cache = || fs::read_to_string(g.host.data.join("heads.json")).unwrap();
     assert_eq!(cache().matches("\"grey\":").count(), 1);
     w.answer(0);
+    // A now qualifies for BC4, so there is no compression to ask about.
     done(&w);
-    assert!(g.out(A).exists() && g.out(B).exists());
+    let a = fs::read(g.out(A)).unwrap();
+    assert_eq!(
+        texcore::dds::read_dds(&a).unwrap().format,
+        texcore::dds::DdsPixelFormat::Bc4
+    );
+    assert!(g.out(B).exists());
     assert_eq!(cache().matches("\"grey\":").count(), 2);
 
     let mut colour = dds(256);
