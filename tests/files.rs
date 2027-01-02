@@ -93,6 +93,92 @@ fn names_in_an_archive_ignore_case() {
 }
 
 #[test]
+fn loose_headers_match_whole_files_even_with_a_cut_off_tail() {
+    use Format::*;
+    let dir = tempdir().unwrap();
+    let place = loose(dir.path());
+    let files = Files::new();
+    let compare = |bytes: &[u8]| {
+        for len in [bytes.len(), bytes.len() - 1] {
+            let data = &bytes[..len];
+            fs::write(dir.path().join("a.dds"), data).unwrap();
+            let heads = Heads::open(&dir.path().join("heads.json"));
+            for probe in [Probe::None, Probe::Complex, Probe::Grass] {
+                let expected = head(data, probe);
+                assert_eq!(
+                    expected.is_ok(),
+                    len == bytes.len(),
+                    "{probe:?} {expected:?}"
+                );
+                assert_eq!(heads.get(&files, &place, "a.dds", probe), expected);
+            }
+        }
+    };
+    for format in [Bc1, Bc3, Bc4, Bc7, Rgba8, Rgb8, R8, Rg8, L16, Rgba16f] {
+        compare(&texture(format));
+    }
+    let mut rgba = texture(Rgba8);
+    rgba.swap(92, 94);
+    rgba.swap(100, 102);
+    compare(&rgba);
+    let mut dxt4 = texture(Bc3);
+    dxt4[84..88].copy_from_slice(b"DXT4");
+    compare(&dxt4);
+    let mut faces = vec![vec![255; 64]; 6];
+    faces[0] = [90, 60, 30, 100].repeat(16);
+    compare(&dds_bytes_cube(&desc(Rgba8, 4, 4), &faces).unwrap());
+    let grass = [[20, 90, 10, 0].repeat(16), [128, 128, 255, 255].repeat(16)].concat();
+    compare(&dds_bytes(&desc(Rgba8, 4, 8), &[grass]).unwrap());
+    compare(&dds_bytes(&desc(Rgba8, 1, 1), &[vec![0, 0, 0, 100]]).unwrap());
+}
+
+#[cfg(windows)]
+#[test]
+fn loose_probes_skip_the_middle_of_the_file() {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    use texcore::dds::DDS_HEADER_MAX;
+
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("mask.dds");
+    let bytes = dds_bytes(
+        &desc(Format::Rgba8, 8, 4),
+        &[vec![255; 128], [90, 60, 30, 100].repeat(8)],
+    )
+    .unwrap();
+    fs::write(&path, &bytes).unwrap();
+    // Keep the header and last level readable. Closing stdin releases the lock.
+    let mut child = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            r#"$ErrorActionPreference = 'Stop'
+            $f = [IO.File]::Open($env:DDS, 'Open', 'ReadWrite', 'ReadWrite')
+            $f.Lock([long]$env:START_AT, 256 - [long]$env:START_AT)
+            [Console]::Write('!')
+            [void][Console]::ReadLine()
+            $f.Dispose()"#,
+        ])
+        .env("DDS", &path)
+        .env("START_AT", DDS_HEADER_MAX.to_string())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut ready = [0];
+    child.stdout.take().unwrap().read_exact(&mut ready).unwrap();
+    assert_eq!(ready, *b"!");
+    assert!(fs::read(&path).is_err());
+    let heads = Heads::open(&dir.path().join("heads.json"));
+    for probe in [Probe::None, Probe::Grass, Probe::Complex] {
+        let result = heads.get(&Files::new(), &loose(dir.path()), "mask.dds", probe);
+        assert_eq!(result, head(&bytes, probe), "{probe:?}");
+    }
+    assert!(child.wait().unwrap().success());
+}
+
+#[test]
 fn an_archive_is_indexed_once_per_stamp() {
     let dir = tempdir().unwrap();
     let bytes = texture(Format::Bc1);

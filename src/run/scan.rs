@@ -85,22 +85,14 @@ impl Scan {
         } else {
             Vec::new()
         };
-        let mut origins: HashMap<_, _> = loose
-            .iter()
-            .map(|o| (o.name.as_str(), o.root.as_path()))
-            .collect();
-        for b in &bsas {
-            if let Some(name) = b.path.file_name().and_then(|s| s.to_str()) {
-                origins.insert(name, &b.path);
-            }
-        }
         for (name, detail) in r.problems {
-            if let Some((_, origin)) = name.strip_suffix(')').and_then(|s| s.split_once(" (")) {
-                if let Some(root) = origins.get(origin) {
-                    self.sources.mark_missing(root);
-                } else if Path::new(origin).is_absolute() {
-                    self.sources.mark_missing(Path::new(origin));
-                }
+            // An archive failure names the BSA itself. A mesh failure names the mesh (origin).
+            let path = Path::new(&name);
+            if path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("bsa"))
+            {
+                self.sources.mark_missing(path);
             }
             self.gap(name, detail);
         }
@@ -116,9 +108,6 @@ impl Scan {
             self.gap("Plugins".into(), "No plugins could be read.".into());
         }
         for m in store.unread_meshes()? {
-            if let Some(root) = origins.get(m.origin.as_str()) {
-                self.sources.mark_missing(root);
-            }
             self.gap(format!("{} ({})", m.mesh, m.origin), m.problem);
         }
 

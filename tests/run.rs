@@ -105,15 +105,7 @@ fn the_table_above() {
     g.run();
     kept();
     let link = g.high().join("textures");
-    let target = g.dir.path().join("missing");
-    assert!(Command::new("cmd.exe")
-        .args(["/d", "/c", "mklink", "/J"])
-        .arg(std::path::absolute(&link).unwrap())
-        .arg(std::path::absolute(target).unwrap())
-        .output()
-        .unwrap()
-        .status
-        .success());
+    broken_junction(&link, &g.dir.path().join("missing"));
     g.answer("textures", 0);
     kept();
     fs::remove_dir(link).unwrap();
@@ -488,14 +480,44 @@ fn a_mod_name_case_change_does_not_hide_a_missing_mod() {
 }
 
 #[test]
-fn a_gap_naming_the_old_mod_protects_a_result_from_a_lower_copy() {
-    let g = Game::new();
-    g.run();
-    fs::remove_file(g.high().join(A)).unwrap();
-    write(g.high().join("meshes/damaged.nif"), b"bad");
-    write(g.low().join(A), dds(4));
+fn a_broken_mesh_does_not_freeze_the_other_results_in_its_mod() {
+    let mut g = Game::new();
+    write(g.low().join("meshes/damaged.nif"), b"bad");
     g.answer("damaged.nif", 0);
-    assert_eq!(dimensions(g.out(A)), (32, 6));
+    assert_eq!(dimensions(g.out(B)), (16, 5));
+    g.resize();
+    g.run();
+    assert_eq!(dimensions(g.out(B)), (8, 4));
+    assert_eq!(dimensions(g.out(C)), (32, 6));
+    fs::remove_file(g.low().join(B)).unwrap();
+    g.run();
+    assert!(g.report().contains("damaged.nif"));
+    assert!(!g.out(B).exists());
+}
+
+fn broken_junction(link: &Path, target: &Path) {
+    assert!(Command::new("cmd.exe")
+        .args(["/d", "/c", "mklink", "/J"])
+        .arg(std::path::absolute(link).unwrap())
+        .arg(std::path::absolute(target).unwrap())
+        .output()
+        .unwrap()
+        .status
+        .success());
+}
+
+#[test]
+fn a_gap_naming_the_old_mod_protects_a_result_from_a_lower_copy() {
+    let mut g = Game::new();
+    g.run();
+    broken_junction(&g.high().join("meshes"), &g.dir.path().join("missing"));
+    g.resize();
+    g.answer("meshes", 0);
+    assert_eq!(dimensions(g.out(A)), (16, 5));
+    fs::remove_file(g.high().join(A)).unwrap();
+    write(g.low().join(A), dds(4));
+    g.run();
+    assert_eq!(dimensions(g.out(A)), (16, 5));
 }
 
 #[test]

@@ -16,6 +16,7 @@ use crate::{
 use engine::policy::SourceStamp;
 use rayon::prelude::*;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub(super) struct Write {
     pub path: String,
@@ -55,7 +56,8 @@ fn read_headers(
     let cache = Heads::open(&host.data.join("heads.json"));
     let count = scan.found.len();
     let mut headers: Vec<_> = (0..count).map(|_| None).collect();
-    let mut queue = Vec::new();
+    let mut cheap = Vec::new();
+    let mut whole = Vec::new();
     c.phase("Reading texture headers", 0, count);
     let mut file = std::path::PathBuf::new();
     for (i, t) in scan.found.iter().enumerate() {
@@ -63,23 +65,11 @@ fn read_headers(
         if !t.fact.named || excluded(&t.fact, s) {
             continue;
         }
-        let path = &t.fact.path;
-        let stamp = if t.place.in_archive {
-            SourceStamp::of(&t.place.root)
-        } else {
-            file.clear();
-            file.push(&t.place.root);
-            file.push(path);
-            SourceStamp::of(&file)
-        };
-        let Some(stamp) = stamp else {
-            report.error(path, "Could not read the file size or date.");
+        if !t.place.in_archive && t.probe != Probe::Grass {
+            cheap.push((i, 0));
             continue;
-        };
-        let stamp = Stamp {
-            size: stamp.size,
-            mtime: stamp.mtime_ns,
-        };
+        }
+        let path = &t.fact.path;
         let bytes = if t.place.in_archive {
             let Some(&bytes) = scan.archived.get(path) else {
                 report.error(path, "Could not read the texture size in the archive.");
@@ -87,6 +77,13 @@ fn read_headers(
             };
             bytes
         } else {
+            file.clear();
+            file.push(&t.place.root);
+            file.push(path);
+            let Some(stamp) = SourceStamp::of(&file) else {
+                report.error(path, "Could not read the file size or date.");
+                continue;
+            };
             stamp.size
         };
         // Even BC1 takes at least half a byte per pixel. A grass probe adds 20 per pixel.
@@ -95,30 +92,73 @@ fn read_headers(
         } else {
             bytes
         };
-        queue.push((i, stamp, bytes, cost));
+        whole.push((i, cost));
     }
-    let mut pending = queue.as_slice();
+    let total = cheap.len() + whole.len();
+    let done = AtomicUsize::new(0);
+    let mut pending = whole.as_slice();
     let mut results = Vec::new();
-    while !pending.is_empty() {
+    let batches = std::iter::from_fn(|| {
+        if pending.is_empty() {
+            return None;
+        }
+        let (group, rest) = pending.split_at(batch(pending, |t| t.1));
+        pending = rest;
+        Some(group)
+    });
+    for group in cheap.chunks(512).chain(batches) {
         c.check()?;
         c.phase(
             "Reading texture headers",
-            queue.len() - pending.len(),
-            queue.len(),
+            done.load(Ordering::Relaxed),
+            total,
         );
-        let (group, rest) = pending.split_at(batch(pending, |t| t.3));
         group
             .par_iter()
-            .map(|&(i, ..)| {
+            .map_init(std::path::PathBuf::new, |file, &(i, _)| {
+                if c.stopped() {
+                    return None;
+                }
                 let t = &scan.found[i];
-                guarded(
-                    || cache.get(files, &t.place, &t.fact.path, t.probe),
-                    "Could not read this texture.",
-                )
+                let path = if t.place.in_archive {
+                    &t.place.root
+                } else {
+                    file.clear();
+                    file.push(&t.place.root);
+                    file.push(&t.fact.path);
+                    file
+                };
+                let result = SourceStamp::of(path).map(|stamp| {
+                    let stamp = Stamp {
+                        size: stamp.size,
+                        mtime: stamp.mtime_ns,
+                    };
+                    let head = guarded(
+                        || cache.get_at(files, &t.place, &t.fact.path, t.probe, path, stamp),
+                        "Could not read this texture.",
+                    );
+                    (stamp, head)
+                });
+                let n = done.fetch_add(1, Ordering::Relaxed) + 1;
+                if n.is_multiple_of(16) {
+                    c.phase("Reading texture headers", n, total);
+                }
+                result
             })
             .collect_into_vec(&mut results);
-        for (&(i, stamp, bytes, _), result) in group.iter().zip(results.drain(..)) {
-            let f = &mut scan.found[i].fact;
+        c.check()?;
+        for (&(i, _), result) in group.iter().zip(results.drain(..)) {
+            let t = &mut scan.found[i];
+            let Some((stamp, result)) = result else {
+                report.error(&t.fact.path, "Could not read the file size or date.");
+                continue;
+            };
+            let bytes = if t.place.in_archive {
+                scan.archived[&t.fact.path]
+            } else {
+                stamp.size
+            };
+            let f = &mut t.fact;
             let head = match result {
                 Ok(head) => {
                     if head.complex {
@@ -145,9 +185,8 @@ fn read_headers(
             };
             headers[i] = Some(Header { stamp, bytes, head });
         }
-        pending = rest;
     }
-    c.phase("Reading texture headers", queue.len(), queue.len());
+    c.phase("Reading texture headers", total, total);
     cache
         .save()
         .map_err(|e| format!("Could not save the texture headers. {e}"))?;
@@ -315,11 +354,16 @@ pub(super) fn build(
         }
         let before = previous.remove(path);
         let excluded = excluded(f, s);
-        let source = before
-            .as_ref()
-            .map(|e| old(&mut scan.sources, e, path, excluded));
-        let mut unread =
-            f.named && !excluded && headers[i].as_ref().is_none_or(|h| h.head.is_none());
+        let read = headers[i].as_ref().is_some_and(|h| h.head.is_some());
+        let place = &scan.found[i].place;
+        let source = before.as_ref().map(|e| {
+            if read && place.root == e.source.root && place.in_archive == e.source.in_archive {
+                Source::Here
+            } else {
+                old(&mut scan.sources, e, path, excluded)
+            }
+        });
+        let mut unread = f.named && !excluded && !read;
         let mut current = false;
         let mut write = None;
         if edit.changes() {

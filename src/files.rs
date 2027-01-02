@@ -4,11 +4,13 @@ use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs;
-use std::io;
+use std::io::{self, Read, Seek, SeekFrom};
 use std::panic::catch_unwind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use texcore::dds::{read_dds_header, write_atomic, DdsError, DdsFile, DdsPixelFormat};
+use texcore::dds::{
+    read_dds_header, write_atomic, DdsError, DdsFile, DdsPixelFormat, DDS_HEADER_MAX,
+};
 use texcore::decode::decode_level_rgba;
 use texcore::image::code8;
 use texcore::mip_edit::check_shape;
@@ -137,18 +139,36 @@ impl Files {
     }
 }
 
-fn complex_material(dds: &DdsFile, bytes: &[u8]) -> Result<bool, DdsError> {
+fn complex_material(
+    dds: &DdsFile,
+    bytes: &[u8],
+    mut file: Option<&fs::File>,
+) -> Result<bool, String> {
     if !engine::dds_report::carries_alpha(dds.format) && dds.format != DdsPixelFormat::La8 {
         return Ok(false);
     }
     let (w, h, ref range) = *dds.levels.last().unwrap();
-    let data = &bytes[dds.payload_offset()..][range.clone()];
+    let mut offset = dds.payload_offset() + range.start;
+    if let Some(ref mut f) = file {
+        f.seek(SeekFrom::Start(offset as u64))
+            .map_err(|e| e.to_string())?;
+    }
     // With no stored mips this can be the whole texture. Decode in strips aligned to blocks.
     let mut sums = [0u64; 4];
     let rows = (65536 / w).max(4).next_multiple_of(4);
-    for (i, strip) in data.chunks(dds.format.level_size(w, rows)).enumerate() {
-        let height = rows.min(h - i as u32 * rows);
-        for px in decode_level_rgba(dds.format, w, height, strip)? {
+    let mut buffer = Vec::new();
+    for y in (0..h).step_by(rows as usize) {
+        let height = rows.min(h - y);
+        let size = dds.format.level_size(w, height);
+        let strip = if let Some(ref mut f) = file {
+            buffer.resize(size, 0);
+            f.read_exact(&mut buffer).map_err(|e| e.to_string())?;
+            &buffer[..]
+        } else {
+            &bytes[offset..offset + size]
+        };
+        offset += size;
+        for px in decode_level_rgba(dds.format, w, height, strip).map_err(|e| e.to_string())? {
             for (sum, code) in sums.iter_mut().zip(px.map(code8)) {
                 *sum += u64::from(code);
             }
@@ -162,9 +182,13 @@ fn complex_material(dds: &DdsFile, bytes: &[u8]) -> Result<bool, DdsError> {
 }
 
 pub fn head(bytes: &[u8], probe: Probe) -> Result<Head, String> {
+    inspect(bytes, bytes.len() as u64, probe, None)
+}
+
+fn inspect(bytes: &[u8], len: u64, probe: Probe, file: Option<fs::File>) -> Result<Head, String> {
     catch_unwind(|| {
         use DdsPixelFormat::*;
-        let dds = read_dds_header(bytes, bytes.len() as u64).map_err(|e| match e {
+        let dds = read_dds_header(bytes, len).map_err(|e| match e {
             DdsError::Unsupported(reason) if reason == "volume texture" => {
                 "not an ordinary texture".to_owned()
             }
@@ -174,6 +198,21 @@ pub fn head(bytes: &[u8], probe: Probe) -> Result<Head, String> {
         if dds.levels.len() != dds.mip_count as usize {
             return Err("Too many mip levels.".to_owned());
         }
+        let complex = probe == Probe::Complex && complex_material(&dds, bytes, file.as_ref())?;
+        let grass = if probe == Probe::Grass && dds.width.checked_mul(2) == Some(dds.height) {
+            let mut whole;
+            let data = if let Some(mut file) = file {
+                whole = Vec::with_capacity(len as usize);
+                whole.extend_from_slice(bytes);
+                file.read_to_end(&mut whole).map_err(|e| e.to_string())?;
+                &whole[..]
+            } else {
+                bytes
+            };
+            is_complex_grass(data).map_err(|e| e.to_string())?
+        } else {
+            false
+        };
         Ok(Head {
             levels: dds.levels.iter().map(|&(w, h, _)| (w, h)).collect(),
             format: format!("{:?}", dds.format),
@@ -184,11 +223,8 @@ pub fn head(bytes: &[u8], probe: Probe) -> Result<Head, String> {
                 Rgba8 { .. } | Bgra8 { .. } | Bgrx8 | Rgb8 | Rg8 | R8
             ),
             mips_possible: levels_to_add(&dds).is_ok(),
-            complex: probe == Probe::Complex
-                && complex_material(&dds, bytes).map_err(|e| e.to_string())?,
-            grass: probe == Probe::Grass
-                && dds.width.checked_mul(2) == Some(dds.height)
-                && is_complex_grass(bytes).map_err(|e| e.to_string())?,
+            complex,
+            grass,
         })
     })
     .map_err(|_| "Could not read the texture.")?
@@ -255,6 +291,18 @@ impl Heads {
     ) -> Result<Head, String> {
         let file = source_path(place, path);
         let stamp = stamp(&file)?;
+        self.get_at(files, place, path, probe, &file, stamp)
+    }
+
+    pub(crate) fn get_at(
+        &self,
+        files: &Files,
+        place: &Place,
+        path: &str,
+        probe: Probe,
+        file: &Path,
+        stamp: Stamp,
+    ) -> Result<Head, String> {
         if let Some(hit) = self
             .cache
             .lock()
@@ -266,8 +314,15 @@ impl Heads {
             hit.used = true;
             return Ok(hit.head.clone());
         }
-        let bytes = files.bytes(&file, place.in_archive, path, stamp)?;
-        let head = head(&bytes, probe)?;
+        let head = if place.in_archive {
+            head(&files.bytes(file, true, path, stamp)?, probe)?
+        } else {
+            let mut file = fs::File::open(file).map_err(|e| e.to_string())?;
+            let mut buf = [0; DDS_HEADER_MAX];
+            let prefix = &mut buf[..DDS_HEADER_MAX.min(stamp.size as usize)];
+            file.read_exact(prefix).map_err(|e| e.to_string())?;
+            inspect(prefix, stamp.size, probe, Some(file))?
+        };
         let mut cache = self.cache.lock().unwrap();
         let paths = cache.paths(&place.root, probe);
         let entry = Cached {
