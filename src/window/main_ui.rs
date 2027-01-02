@@ -8,7 +8,7 @@ use crate::settings::{Max, MipMode, Preset, Quality, Settings, Type};
 impl App {
     pub fn main_ui(&mut self, ui: &mut Ui) {
         let status = self.runner.status();
-        let running = matches!(status, Status::Running { .. });
+        let running = matches!(status, Status::Running { .. } | Status::Ask { .. });
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(8., 6.);
             ui.spacing_mut().interact_size.y = 26.;
@@ -100,7 +100,7 @@ impl App {
                 ui.ctx()
                     .request_repaint_after(std::time::Duration::from_millis(100));
             }
-            Status::Done(text) => {
+            Status::Done(text) | Status::Ask { text, .. } => {
                 ui.label(text);
             }
             Status::Failed(text) => {

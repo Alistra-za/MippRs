@@ -8,6 +8,7 @@ pub mod files;
 pub mod mods;
 pub mod output;
 pub mod rules;
+pub mod run;
 pub mod settings;
 pub mod window;
 pub mod work;

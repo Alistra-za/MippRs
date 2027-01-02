@@ -20,6 +20,8 @@ impl Runner for StageOne {
 
     fn cancel(&mut self) {}
 
+    fn answer(&mut self, _: usize) {}
+
     fn status(&self) -> Status {
         Status::Idle
     }

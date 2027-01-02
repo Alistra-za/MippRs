@@ -54,6 +54,8 @@ impl Runner for Fake {
         self.0.borrow_mut().cancelled += 1;
     }
 
+    fn answer(&mut self, _: usize) {}
+
     fn status(&self) -> Status {
         let calls = self.0.borrow();
         if calls.started.len() > calls.cancelled {

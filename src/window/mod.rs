@@ -11,12 +11,17 @@ use crate::mods;
 use crate::rules::Matcher;
 use crate::settings::Settings;
 
+#[derive(Clone, Debug)]
 pub enum Status {
     Idle,
     Running {
         phase: String,
         done: usize,
         total: usize,
+    },
+    Ask {
+        text: String,
+        answers: Vec<String>,
     },
     Done(String),
     Failed(String),
@@ -25,6 +30,7 @@ pub enum Status {
 pub trait Runner {
     fn start(&mut self, s: &Settings) -> Result<(), String>;
     fn cancel(&mut self);
+    fn answer(&mut self, index: usize);
     fn status(&self) -> Status;
 }
 
