@@ -209,6 +209,9 @@ fn fill_facts(scan: &mut Scan, headers: &mut [Option<Header>], s: &Settings, rep
                 f.compressible = head.compressible;
                 f.mips_possible = head.mips_possible;
                 f.complex_grass = head.grass;
+                if head.grass && (f.types.len() > 1 || t.make.is_none()) {
+                    f.one_way = false;
+                }
             }
         }
     }

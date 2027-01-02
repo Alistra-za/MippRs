@@ -353,6 +353,40 @@ fn a_run_changes_textures_and_leaves_originals_alone() {
 }
 
 #[test]
+fn complex_grass_cannot_share_mips_with_flat_colour() {
+    use texcore::dds::{dds_bytes, DdsDesc, Format, ResolvedHeader};
+    let g = Game::new();
+    let grass = "textures/grass.dds";
+    write(
+        g.low().join("Art.esp"),
+        plugin(Some((b"GRAS", b"MODL", "plant.nif"))),
+    );
+    write(g.low().join("meshes/plant.nif"), mesh(&[grass]));
+    let desc = DdsDesc {
+        width: 16,
+        height: 32,
+        format: Format::Rgba8,
+        srgb: false,
+        header: ResolvedHeader::Legacy,
+    };
+    let pixels = [[50; 4].repeat(256), [255, 128, 128, 70].repeat(256)].concat();
+    write(g.low().join(grass), dds_bytes(&desc, &[pixels]).unwrap());
+    for other in [
+        lighting_mesh(&[grass], 0, 1 << 23, &[]),
+        lighting_mesh(&["", "", "", "", "", "", grass], 11, 1 << 24, &[]),
+    ] {
+        write(g.low().join("meshes/other.nif"), other);
+        g.run();
+        let report = g.report();
+        assert!(report.contains(Skip::SeveralTypes.text()), "{report}");
+        assert!(!g.out(grass).try_exists().unwrap());
+    }
+    write(g.low().join(grass), dds(16));
+    g.run();
+    assert_eq!(dimensions(g.out(grass)), (16, 5));
+}
+
+#[test]
 fn cube_and_grass_resize_from_new_mips_only_once() {
     use texcore::dds::{dds_bytes, dds_bytes_cube, DdsDesc, Format, ResolvedHeader};
     let mut g = Game::new();

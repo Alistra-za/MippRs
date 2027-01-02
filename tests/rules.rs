@@ -971,7 +971,7 @@ fn the_primary_type_is_the_slots_not_the_enums() {
     r.lines[0].ty = Some(PbrColour);
     r.lines[0].compress = Some(false);
     r.lines[0].mips = Some(false);
-    let s = Settings {
+    let mut s = Settings {
         compress: true,
         rules: vec![r],
         ..Settings::default()
@@ -987,7 +987,14 @@ fn the_primary_type_is_the_slots_not_the_enums() {
     f.primary = Some(Parallax);
     let e = edit(&s, &f);
     assert!(e.compress);
+    assert!(e.mips.is_none() && e.skips.is_empty());
+    s.rules[0].lines[0].mips = Some(true);
+    let e = edit(&s, &f);
     assert_eq!(e.skips, [Skip::SeveralTypes]);
+    s.mips = false;
+    f.primary = Some(PbrColour);
+    let e = edit(&s, &f);
+    assert!(e.mips.is_none() && e.skips.is_empty());
 }
 
 #[test]

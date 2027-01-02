@@ -319,13 +319,13 @@ fn mips(
         return Ok(None);
     }
     let ty = fact.primary.ok_or(Skip::Unclear)?;
-    if !fact.one_way {
-        return Err(Skip::SeveralTypes);
-    }
     for &other in &fact.types {
         if other != ty && !matcher.effective(fact, other).mips.unwrap_or(s.mips) {
             return Ok(None);
         }
+    }
+    if !fact.one_way {
+        return Err(Skip::SeveralTypes);
     }
     if ty == Type::Cubemap && !fact.cube {
         return Err(Skip::CubeSlot);
